@@ -1022,34 +1022,40 @@ export async function applyCourseSync(plan: SyncAction[]): Promise<SyncResult[]>
   await createInternalBackup(db);
   const results: SyncResult[] = [];
   // S5, L9: the plan's Campus dates are stored after every action ran, so a late corte 3 date cannot lock the
-  // semester mid-plan: every guarded call below sees the pre-sync state, whatever the action order.
+  // semester mid-plan: every guarded call below sees the pre-sync state, whatever the action order. When an
+  // action throws, the dates of the actions that completed are still stored; those of the failing one are not.
   const moduleInfoWrites: { courseId: string; key: string; info: ReturnType<typeof encodeModuleInfo> }[] = [];
-  for (const action of plan) {
-    if (action.kind === "conflict") continue;
-    const courseId = action.kind === "create" ? (await createCourse(action.courseName, action.semester)).id : action.courseId;
-    for (const group of action.campusGroups) {
-      await db.execute(`INSERT INTO campus_course_groups (course_id, campus_key, program, group_name, schedule, room)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT(course_id, campus_key) DO UPDATE SET program = excluded.program, group_name = excluded.group_name, schedule = excluded.schedule, room = excluded.room`,
-        [courseId, group.key, group.program, group.group, group.schedule, group.room]);
-      // Module info read in this sync replaces the stored one (empty values included); a group whose form was not read keeps it.
-      if (group.moduleInfo) moduleInfoWrites.push({ courseId, key: group.key, info: encodeModuleInfo(group.moduleInfo) });
+  try {
+    for (const action of plan) {
+      if (action.kind === "conflict") continue;
+      const courseId = action.kind === "create" ? (await createCourse(action.courseName, action.semester)).id : action.courseId;
+      const actionModuleInfo: typeof moduleInfoWrites = [];
+      for (const group of action.campusGroups) {
+        await db.execute(`INSERT INTO campus_course_groups (course_id, campus_key, program, group_name, schedule, room)
+          VALUES ($1, $2, $3, $4, $5, $6)
+          ON CONFLICT(course_id, campus_key) DO UPDATE SET program = excluded.program, group_name = excluded.group_name, schedule = excluded.schedule, room = excluded.room`,
+          [courseId, group.key, group.program, group.group, group.schedule, group.room]);
+        // Module info read in this sync replaces the stored one (empty values included); a group whose form was not read keeps it.
+        if (group.moduleInfo) actionModuleInfo.push({ courseId, key: group.key, info: encodeModuleInfo(group.moduleInfo) });
+      }
+      const result: SyncResult = { courseName: action.courseName, created: action.kind === "create", added: 0, failed: [], imported: [], importSkipped: [...action.periodSkips] };
+      for (const student of action.toAdd) {
+        try { await createStudent({ ...student, courseId }); result.added++; }
+        catch (error) { result.failed.push({ code: student.code, reason: error instanceof Error ? error.message : String(error) }); }
+      }
+      for (const periodImport of action.periodImports) {
+        try { result.imported.push({ period: periodImport.period, grades: await importCampusPeriod(courseId, periodImport.period, periodImport.grades) }); }
+        catch (error) { result.importSkipped.push({ period: periodImport.period, reason: error instanceof Error ? error.message : String(error) }); }
+      }
+      results.push(result);
+      moduleInfoWrites.push(...actionModuleInfo);
     }
-    const result: SyncResult = { courseName: action.courseName, created: action.kind === "create", added: 0, failed: [], imported: [], importSkipped: [...action.periodSkips] };
-    for (const student of action.toAdd) {
-      try { await createStudent({ ...student, courseId }); result.added++; }
-      catch (error) { result.failed.push({ code: student.code, reason: error instanceof Error ? error.message : String(error) }); }
+  } finally {
+    for (const { courseId, key, info } of moduleInfoWrites) {
+      await db.execute(`INSERT INTO campus_group_module_info (course_id, campus_key, period_dates, module_components) VALUES ($1, $2, $3, $4)
+        ON CONFLICT(course_id, campus_key) DO UPDATE SET period_dates = excluded.period_dates, module_components = excluded.module_components`,
+        [courseId, key, info.periodDates, info.moduleComponents]);
     }
-    for (const periodImport of action.periodImports) {
-      try { result.imported.push({ period: periodImport.period, grades: await importCampusPeriod(courseId, periodImport.period, periodImport.grades) }); }
-      catch (error) { result.importSkipped.push({ period: periodImport.period, reason: error instanceof Error ? error.message : String(error) }); }
-    }
-    results.push(result);
-  }
-  for (const { courseId, key, info } of moduleInfoWrites) {
-    await db.execute(`INSERT INTO campus_group_module_info (course_id, campus_key, period_dates, module_components) VALUES ($1, $2, $3, $4)
-      ON CONFLICT(course_id, campus_key) DO UPDATE SET period_dates = excluded.period_dates, module_components = excluded.module_components`,
-      [courseId, key, info.periodDates, info.moduleComponents]);
   }
   return results;
 }
