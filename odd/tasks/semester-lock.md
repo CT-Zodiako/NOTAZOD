@@ -14,9 +14,11 @@ A semester locks automatically once the corte 3 end date of its courses has pass
 
 ## Tasks
 
-- T1 S1 — semester switcher state in `App.tsx` (home + sidebar). route: worker. commit: —
-- T2 S2, S3, S5 — pure lock rule in a new lib module + data-layer guards in `db.ts` with tests. route: worker. Risk: item 6/3 (shared write paths). commit: —
-- T3 S4, S6 — read-only UI for locked semesters in `App.tsx`. route: worker, after T1 and T2. commit: —
+- T1 S1 — semester switcher state in `App.tsx` (home + sidebar). route: worker. commit: 159e075. Done.
+- T2 S2, S3, S5 — pure lock rule in a new lib module + data-layer guards in `db.ts` with tests. route: worker. Risk: item 3 (shared write paths). commits: 9827cc8, a29c4c7, 3992c56, f54cee3, 9859090 (review correction). Done: native reviews approved; independent verifier S2/S3/S5 met.
+- T3 S4, S6 — read-only UI for locked semesters in `App.tsx`. route: worker, after T1 and T2. commits: e5b2163, 4f0f26d (verifier gap: Campus upload handler, daily lock re-read in course view). Done: native review approved; verifier S6 met, S4 gap closed in 4f0f26d. Pending: manual check in staging (L7).
+
+Slice boundary: the branch holds ~1080 authored lines in 8 commits (over the ~400-line slice); T1 | T2 | T3 are separable review slices if the delivery needs chained PRs.
 
 ## Log
 
