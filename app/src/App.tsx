@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -31,7 +31,7 @@ import {
   Tooltip,
   useMantineColorScheme,
 } from "@mantine/core";
-import { assignStudentToGroup, AttendanceHistoryEntry, AttendanceMark, AttendanceSession, AttendanceTotal, copyGroupsFromPeriod, correctAttendance, courseAttendanceTotals, Course, createAttendanceSession, listAttendanceHistory, listAttendanceMarks, listAttendanceSessions, COURSE_COLORS, CourseColor, setCourseColor, createCourse, createGradeItem, createGroup, createStudent, deleteCourse, deleteGrade, applyCourseSync, deleteGradeItem, deleteGroup, exportBackup, loadSyncCourses, SyncResult, Grade, GradeHistoryEntry, GradeItem, Group as StudentGroup, GroupMembership, initDatabase, listCampusModuleInfo, CampusGroupModuleInfo, listCourses, listGradeHistory, listGradeItems, listGrades, listGroupMemberships, listGroups, listPeriods, listStudents, Period, renameGradeItem, renameGroup, saveGrade, saveGroupGrade, setPeriodClosed, stageRestore, Student, undoLastGrade, updatePeriod } from "./lib/db";
+import { assignStudentToGroup, AttendanceHistoryEntry, AttendanceMark, AttendanceSession, AttendanceTotal, copyGroupsFromPeriod, correctAttendance, courseAttendanceTotals, Course, createAttendanceSession, listAttendanceHistory, listAttendanceMarks, listAttendanceSessions, COURSE_COLORS, CourseColor, setCourseColor, createCourse, createGradeItem, createGroup, createStudent, deleteCourse, deleteGrade, applyCourseSync, deleteGradeItem, deleteGroup, exportBackup, loadSyncCourses, SyncResult, Grade, GradeHistoryEntry, GradeItem, Group as StudentGroup, GroupMembership, initDatabase, listCampusModuleInfo, CampusGroupModuleInfo, listCourses, listGradeHistory, listGradeItems, listGrades, listGroupMemberships, listGroups, listPeriods, listStudents, Period, renameGradeItem, renameGroup, saveGrade, saveGroupGrade, setPeriodClosed, stageRestore, Student, undoLastGrade, updatePeriod, isSemesterLocked } from "./lib/db";
 import { CampusReport, CheckGroup, openCampusWindow, readCampusCourses, runCampusCheck, runCampusUpload } from "./lib/campus";
 import { currentSemester, planCourseSync, SyncAction } from "./lib/campusSync";
 import { courseModuleSummary, homePeriodStrip, localIsoDate, PeriodState } from "./lib/moduleInfo";
@@ -41,6 +41,7 @@ import { campusStateFor, COURSE_COLOR_SWATCHES, courseColorStyle, countByFilter,
 import { ExportKind, gradeTemplateFile, periodImageFileName, saveExportAndConfirm, saveToDownloads, singleFlight } from "./lib/exportFile";
 import { buildWeek, dayLabel, formatTime, nextClass, nextClassLabel, weekdayName } from "./lib/schedule";
 import { absenceLabel, AttendanceState, hourRangeLabel, lateArrivalStates, toggleCorrectionHour, courseTotalLabel, defaultSessionTiming, describeHistoryEntry, formatSessionDate, isValidSessionHours, MAX_SESSION_HOURS, MIN_SESSION_HOURS, resizeStates, rollCallDefaults, rollCallSummary, sessionLabel, stateCounts, toggleHour, toggleStudent } from "./lib/attendance";
+import { SEMESTER_CLOSED_LABEL, semesterLockError, semestersToCheck } from "./lib/semesterLockView";
 
 const studentFilterOptions: { key: StudentFilter; label: string; description: string }[] = [
   { key: STUDENT_FILTER.ALL, label: "Todos", description: "Todos los estudiantes del corte" },
@@ -70,6 +71,12 @@ const ICON_PATHS = {
 
 function Icon({ name, size = 16 }: { name: keyof typeof ICON_PATHS; size?: number }) {
   return <svg className="action-icon" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path d={ICON_PATHS[name]} /></svg>;
+}
+
+// S6: an editing control a locked semester disables says why on hover (App.css lets the wrapper get the hover).
+function LockHint({ locked, label = SEMESTER_CLOSED_LABEL, children }: { locked: boolean; label?: string; children: ReactNode }) {
+  if (!locked) return children;
+  return <Tooltip label={label} withinPortal><span className="lock-hint">{children}</span></Tooltip>;
 }
 
 const campusStateLabels = { uploaded: "✓ Subida", missing: "Falta", different: "Distinta" } as const;
@@ -205,6 +212,9 @@ function App() {
   const [now, setNow] = useState(() => new Date());
   // Semester shown on the home screen and in the sidebar (S1); one switcher changes both.
   const [selectedSemester, setSelectedSemester] = useState(() => currentSemester());
+  // S6: lock state (isSemesterLocked) of the semesters the UI shows; bumping lockReload re-reads it.
+  const [lockedSemesters, setLockedSemesters] = useState<Record<string, boolean>>({});
+  const [lockReload, setLockReload] = useState(0);
 
   useEffect(() => {
     if (selectedCourse) return;
@@ -212,6 +222,22 @@ function App() {
     const timer = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(timer);
   }, [selectedCourse]);
+
+  // S6: shown semester, open course's semester and the Campus sync target, re-read after course loads, Campus
+  // syncs (courses and module info reload), a new day and a lock rejection (lockReload).
+  const lockSemesters = semestersToCheck([selectedSemester, selectedCourse?.semester, currentSemester(now)]);
+  const lockSemestersKey = lockSemesters.join("\n");
+  const lockToday = localIsoDate(now);
+  useEffect(() => {
+    let current = true;
+    void Promise.allSettled(lockSemesters.map((semester) => isSemesterLocked(semester))).then((results) => {
+      if (!current) return;
+      // A failed read keeps the last known state of that semester.
+      const read = results.flatMap((result, index) => result.status === "fulfilled" ? [[lockSemesters[index], result.value] as const] : []);
+      setLockedSemesters((known) => ({ ...known, ...Object.fromEntries(read) }));
+    });
+    return () => { current = false; };
+  }, [lockSemestersKey, lockToday, courses, moduleInfo, selectedCourse?.id, lockReload]);
 
   useEffect(() => {
     initDatabase()
@@ -252,6 +278,14 @@ function App() {
   // A failed read keeps what is shown; the home screen works the same without module info.
   async function reloadModuleInfo() {
     try { setModuleInfo(await listCampusModuleInfo()); } catch { /* keep the current module info */ }
+  }
+
+  // S4: a change the data layer refused because the semester is locked (it may have locked while this screen
+  // was open) shows the lock message and re-reads the lock state; any other error gives null.
+  function lockRejection(cause: unknown) {
+    const message = semesterLockError(cause);
+    if (message) setLockReload((value) => value + 1);
+    return message;
   }
 
   async function handleExportBackup() {
@@ -295,7 +329,7 @@ function App() {
       setDeleteConfirmation("");
       setDeleteCourseModal(false);
     } catch (error) {
-      setDeleteCourseError(`No se pudo eliminar el curso. No se borró ningún dato. Detalle: ${error instanceof Error ? error.message : String(error)}`);
+      setDeleteCourseError(lockRejection(error) ?? `No se pudo eliminar el curso. No se borró ningún dato. Detalle: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -309,8 +343,8 @@ function App() {
       setName("");
       setCourseModal(false);
       await openCourse(course);
-    } catch {
-      setError("No se pudo crear el curso. Verificá que nombre y semestre no estén repetidos.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo crear el curso. Verificá que nombre y semestre no estén repetidos.");
     }
   }
 
@@ -322,8 +356,8 @@ function App() {
       await setCourseColor(course.id, color);
       setCourses((current) => current.map((item) => item.id === course.id ? { ...item, color } : item));
       setSelectedCourse((current) => current?.id === course.id ? { ...current, color } : current);
-    } catch {
-      setError("No se pudo guardar el color del curso.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo guardar el color del curso.");
     }
   }
 
@@ -429,13 +463,13 @@ function App() {
   }
 
   async function saveSplit() {
-    if (!activePeriod || activeState === "locked" || activityPercent + examPercent !== 100) return;
+    if (!activePeriod || periodReadOnly || activityPercent + examPercent !== 100) return;
     try {
       await updatePeriod({ ...activePeriod, activityPercent, examPercent });
       setPeriods((current) => current.map((period) => period.id === activePeriod.id ? { ...period, activityPercent, examPercent } : period));
       setSplitModal(false);
-    } catch {
-      setError("No se puede modificar un corte cerrado.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se puede modificar un corte cerrado.");
     }
   }
 
@@ -446,7 +480,12 @@ function App() {
   async function togglePeriodClosed() {
     if (!activePeriod) return;
     const nextClosed = !activePeriod.closed;
-    await setPeriodClosed(activePeriod.id, nextClosed);
+    try {
+      await setPeriodClosed(activePeriod.id, nextClosed);
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo cerrar o reabrir el corte.");
+      return;
+    }
     setPeriods((current) => current.map((period) => period.id === activePeriod.id ? { ...period, closed: nextClosed ? 1 : 0 } : period));
   }
 
@@ -460,14 +499,14 @@ function App() {
   }
 
   async function handleCreateGroup() {
-    if (!activePeriod || activeState === "locked") return;
+    if (!activePeriod || periodReadOnly) return;
     const name = newGroupName.trim() || nextDefaultGroupName();
     try {
       await createGroup(activePeriod.id, name);
       setNewGroupName("");
       await refreshGroupData(activePeriod.id);
-    } catch {
-      setError("No se pudo crear el grupo. Verificá que el nombre no esté repetido en este corte.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo crear el grupo. Verificá que el nombre no esté repetido en este corte.");
     }
   }
 
@@ -477,19 +516,19 @@ function App() {
   }
 
   async function handleRenameGroup() {
-    if (!renameGroupTarget || !renameGroupName.trim() || activeState === "locked" || !activePeriod) return;
+    if (!renameGroupTarget || !renameGroupName.trim() || periodReadOnly || !activePeriod) return;
     try {
       await renameGroup(renameGroupTarget.id, renameGroupName.trim());
       setRenameGroupTarget(null);
       setRenameGroupName("");
       await refreshGroupData(activePeriod.id);
-    } catch {
-      setError("No se pudo renombrar el grupo.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo renombrar el grupo.");
     }
   }
 
   function openDeleteGroupConfirm(group: StudentGroup) {
-    if (activeState === "locked") return;
+    if (periodReadOnly) return;
     setDeleteGroupTarget(group);
   }
 
@@ -506,7 +545,7 @@ function App() {
   }
 
   function requestCopyGroups() {
-    if (!activePeriod || !copyGroupsSourceId || activeState === "locked") return;
+    if (!activePeriod || !copyGroupsSourceId || periodReadOnly) return;
     setCopyGroupsError("");
     if (groups.length) {
       setCopyGroupsSourceModal(false);
@@ -527,19 +566,19 @@ function App() {
       await refreshGroupData(activePeriod.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      setCopyGroupsError(message ? `No se pudieron copiar los grupos: ${message}` : "No se pudieron copiar los grupos.");
+      setCopyGroupsError(lockRejection(error) ?? (message ? `No se pudieron copiar los grupos: ${message}` : "No se pudieron copiar los grupos."));
     }
   }
 
   async function handleDeleteGroup(groupId: string) {
-    if (!activePeriod || activeState === "locked") return;
+    if (!activePeriod || periodReadOnly) return;
     try {
       await deleteGroup(groupId);
       setGroups((current) => current.filter((group) => group.id !== groupId));
       setMemberships((current) => current.filter((membership) => membership.groupId !== groupId));
       await refreshGroupData(activePeriod.id);
-    } catch {
-      setError("No se pudo eliminar el grupo.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo eliminar el grupo.");
     }
   }
 
@@ -552,7 +591,7 @@ function App() {
   }
 
   async function handleSaveGroupGrade() {
-    if (!activePeriod || activeState === "locked") { setGroupGradeError("No se puede calificar un corte cerrado."); return; }
+    if (!activePeriod || periodReadOnly) { setGroupGradeError(courseLocked ? SEMESTER_CLOSED_LABEL : "No se puede calificar un corte cerrado."); return; }
     if (!groupGradeGroupId) { setGroupGradeError("Elegí un grupo."); return; }
     if (!groupGradeItemId) { setGroupGradeError("Elegí una actividad."); return; }
     const members = memberships.filter((membership) => membership.groupId === groupGradeGroupId);
@@ -573,8 +612,11 @@ function App() {
       setGroupGradeValue("");
       setGroupGradeError("");
     } catch (error) {
+      const locked = lockRejection(error);
       const message = error instanceof Error ? error.message : "";
-      if (message === "Period is closed") {
+      if (locked) {
+        setGroupGradeError(locked);
+      } else if (message === "Period is closed") {
         setGroupGradeError("No se puede calificar: el corte está cerrado.");
       } else if (message) {
         setGroupGradeError(`No se pudo calificar al grupo: ${message}`);
@@ -585,7 +627,7 @@ function App() {
   }
 
   async function handleDropOnGroup(groupId: string | null, studentId: string) {
-    if (!activePeriod || activeState === "locked") return;
+    if (!activePeriod || periodReadOnly) return;
     if (groupDropInFlightRef.current) return;
     groupDropInFlightRef.current = true;
     const periodId = activePeriod.id;
@@ -597,8 +639,8 @@ function App() {
         return [...withoutStudent, { groupId, studentId }];
       });
       await refreshGroupData(periodId);
-    } catch {
-      setError("No se pudo asignar el estudiante al grupo.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo asignar el estudiante al grupo.");
     } finally {
       groupDropInFlightRef.current = false;
     }
@@ -606,6 +648,14 @@ function App() {
 
   const activePeriod = periods[periodIndex];
   const activeState = activePeriod ? periodState(activePeriod) : "active";
+  // S4, S6: a locked semester (shown on home/sidebar, the open course's, or the sync target) is read-only.
+  const isLocked = (semester: string | undefined) => !!semester && lockedSemesters[semester] === true;
+  const homeLocked = isLocked(selectedSemester);
+  const courseLocked = isLocked(selectedCourse?.semester);
+  const syncSemester = currentSemester(now);
+  const syncLocked = isLocked(syncSemester);
+  const periodReadOnly = activeState === "locked" || courseLocked;
+  const semesterClosedBadge = <Badge color="gray" variant="light" className="semester-closed">{SEMESTER_CLOSED_LABEL}</Badge>;
   const examLabel = gradeItems.find((item) => item.isExam)?.name ?? "Parcial";
   const exportColumnOptions = [{ key: "code", label: "Código" }, { key: "name", label: "Nombre" }, ...gradeItems.map((item) => ({ key: String(item.id), label: String(item.name ?? item.id) })), { key: "periodGrade", label: "Nota del corte" }, { key: "accumulated", label: "Acumulada" }, { key: "final", label: "Nota final" }];
   const hasExportSelection = exportColumnOptions.some((column) => exportColumns.includes(column.key));
@@ -718,12 +768,12 @@ function App() {
   }
 
   function openRenameActivity(item: GradeItem) {
-    if (activeState === "locked") return;
+    if (periodReadOnly) return;
     setRenameItem(item); setRenameName(item.name); setDeleteActivityConfirm(false); setDeleteActivityError(""); setRenameModal(true);
   }
 
   async function handleDeleteActivity() {
-    if (!renameItem || renameItem.isExam || !activePeriod || activeState === "locked") return;
+    if (!renameItem || renameItem.isExam || !activePeriod || periodReadOnly) return;
     const removedId = renameItem.id;
     setDeleteActivityError("");
     try {
@@ -734,7 +784,7 @@ function App() {
       setExportColumns((current) => current.filter((key) => key !== removedId));
       setRenameModal(false); setRenameItem(null); setDeleteActivityConfirm(false);
     } catch (error) {
-      setDeleteActivityError(`No se pudo eliminar la actividad. No se borró ningún dato. Detalle: ${error instanceof Error ? error.message : String(error)}`);
+      setDeleteActivityError(lockRejection(error) ?? `No se pudo eliminar la actividad. No se borró ningún dato. Detalle: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -775,7 +825,7 @@ function App() {
       setCourses(await listCourses());
       await reloadModuleInfo();
       setSyncState("done");
-    } catch (cause) { setSyncError(cause instanceof Error ? cause.message : String(cause)); setSyncState("error"); }
+    } catch (cause) { setSyncError(lockRejection(cause) ?? (cause instanceof Error ? cause.message : String(cause))); setSyncState("error"); }
   }
 
   function openCampusUpload() {
@@ -796,17 +846,17 @@ function App() {
   }
 
   async function handleRenameActivity() {
-    if (!renameItem || !renameName.trim() || activeState === "locked") return;
+    if (!renameItem || !renameName.trim() || periodReadOnly) return;
     try {
       await renameGradeItem(renameItem.id, renameName.trim());
       const update = (items: GradeItem[]) => items.map((item) => item.id === renameItem.id ? { ...item, name: renameName.trim() } : item);
       setGradeItems(update); setItemsByPeriod((current) => ({ ...current, [activePeriod!.id]: update(current[activePeriod!.id] ?? []) }));
       setRenameModal(false); setRenameItem(null);
-    } catch { setError("No se puede renombrar una actividad en un corte cerrado."); }
+    } catch (error) { setError(lockRejection(error) ?? "No se puede renombrar una actividad en un corte cerrado."); }
   }
 
   async function handleCreateActivity() {
-    if (!selectedCourse || !activePeriod || !activityName.trim() || activeState === "locked") return;
+    if (!selectedCourse || !activePeriod || !activityName.trim() || periodReadOnly) return;
     try {
       const item = await createGradeItem(selectedCourse.id, activePeriod.id, activityName.trim());
       const nextItems = [...(itemsByPeriod[activePeriod.id] ?? gradeItems), item];
@@ -814,8 +864,8 @@ function App() {
       setGradeItems(nextItems);
       setActivityName("");
       setActivityModal(false);
-    } catch {
-      setError("No se pudo agregar la actividad en este corte.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo agregar la actividad en este corte.");
     }
   }
 
@@ -833,7 +883,7 @@ function App() {
 
   function openGradeWalkthrough(item: GradeItem, studentIndex?: number) {
     const itemPeriod = periods.find((period) => period.id === item.periodId);
-    if (!students.length || itemPeriod?.closed) return;
+    if (!students.length || itemPeriod?.closed || courseLocked) return;
     let resolvedIndex = studentIndex;
     if (resolvedIndex === undefined) {
       const gradeableIndexes = gradeableStudentIndexes(item.id);
@@ -859,8 +909,8 @@ function App() {
     const nextGrade: Grade = { studentId: current.id, itemId: gradeItem.id, value: "empty" in parsed ? 0 : parsed.value, pending: "empty" in parsed ? 1 : 0 };
     try {
       await saveGrade(nextGrade);
-    } catch {
-      setGradeError("No se puede editar un corte cerrado.");
+    } catch (error) {
+      setGradeError(lockRejection(error) ?? "No se puede editar un corte cerrado.");
       return;
     }
     const updatedGrades = [...grades.filter((grade) => !(grade.studentId === nextGrade.studentId && grade.itemId === nextGrade.itemId)), nextGrade];
@@ -874,8 +924,8 @@ function App() {
     const current = students[gradeIndex];
     try {
       await deleteGrade(current.id, gradeItem.id);
-    } catch {
-      setGradeError("No se puede editar un corte cerrado.");
+    } catch (error) {
+      setGradeError(lockRejection(error) ?? "No se puede editar un corte cerrado.");
       return;
     }
     const updatedGrades = grades.filter((grade) => !(grade.studentId === current.id && grade.itemId === gradeItem.id));
@@ -897,8 +947,8 @@ function App() {
     let restored: Grade | null;
     try {
       restored = await undoLastGrade(current.id, gradeItem.id);
-    } catch {
-      setGradeError("No se puede editar un corte cerrado.");
+    } catch (error) {
+      setGradeError(lockRejection(error) ?? "No se puede editar un corte cerrado.");
       return;
     }
     const updatedGrades = grades.filter((grade) => !(grade.studentId === current.id && grade.itemId === gradeItem.id));
@@ -960,8 +1010,8 @@ function App() {
       setStudent(emptyStudent);
       setStudentErrors({});
       setStudentModal(false);
-    } catch {
-      setError("No se pudo agregar. Código, documento y correos deben ser únicos en el curso.");
+    } catch (error) {
+      setError(lockRejection(error) ?? "No se pudo agregar. Código, documento y correos deben ser únicos en el curso.");
     }
   }
 
@@ -1128,12 +1178,14 @@ function App() {
           <button type="button" className="sidebar-back" onClick={() => { setSelectedCourse(null); setGroups([]); setMemberships([]); setViewMode("list"); }}>← Volver a cursos</button>
           <div>
             <div className="sidebar-semester"><p className="sidebar-label">Cursos</p>{semesterSelect}</div>
+            {homeLocked ? semesterClosedBadge : null}
             <nav className="sidebar-courses" aria-label="Cursos">
               {sidebarCourses.map((course) => (
                 <div key={course.id} className="sidebar-course-row" data-selected={course.id === selectedCourse.id || undefined} style={courseColorStyle(course.color) as CSSProperties}>
+                  <LockHint locked={isLocked(course.semester)}>
                   <Popover opened={paletteCourseId === course.id} onChange={(opened) => setPaletteCourseId(opened ? course.id : null)} position="bottom-start" shadow="md" withinPortal>
                     <Popover.Target>
-                      <button type="button" className="course-dot" aria-label={`Color de ${course.name}: ${COURSE_COLOR_SWATCHES[course.color].label}`} aria-haspopup="true" aria-expanded={paletteCourseId === course.id} onClick={() => setPaletteCourseId((current) => current === course.id ? null : course.id)} />
+                      <button type="button" className="course-dot" aria-label={`Color de ${course.name}: ${COURSE_COLOR_SWATCHES[course.color].label}`} aria-haspopup="true" aria-expanded={paletteCourseId === course.id} disabled={isLocked(course.semester)} onClick={() => setPaletteCourseId((current) => current === course.id ? null : course.id)} />
                     </Popover.Target>
                     <Popover.Dropdown className="course-palette">
                       <div role="group" aria-label={`Elegir color de ${course.name}`}>
@@ -1143,6 +1195,7 @@ function App() {
                       </div>
                     </Popover.Dropdown>
                   </Popover>
+                  </LockHint>
                   <Tooltip label={course.name} openDelay={300} position="right" withinPortal>
                     <button type="button" className="sidebar-course" aria-current={course.id === selectedCourse.id ? "page" : undefined} onClick={() => void openCourse(course)}>
                       <span>{course.name}</span><small>{course.students}</small>
@@ -1172,8 +1225,8 @@ function App() {
           <div className="sidebar-actions">
             <p className="sidebar-label">Campus y datos</p>
             <button type="button" className="accent" onClick={() => setCourseModal(true)}><Icon name="plus" />Crear curso</button>
-            <button type="button" onClick={openCourseSync}><Icon name="sync" />Sincronizar cursos</button>
-            <button type="button" onClick={openCampusCheck}><Icon name="check" />Verificar Campus</button>
+            <LockHint locked={syncLocked} label={`${SEMESTER_CLOSED_LABEL}: ${syncSemester}`}><button type="button" disabled={syncLocked} onClick={openCourseSync}><Icon name="sync" />Sincronizar cursos</button></LockHint>
+            <LockHint locked={courseLocked}><button type="button" disabled={courseLocked} onClick={openCampusCheck}><Icon name="check" />Verificar Campus</button></LockHint>
             <button type="button" onClick={() => void openCampusWindow()} aria-label="Abrir el Campus de Unimayor en una ventana de NOTAZOD"><Icon name="external" />Abrir Campus</button>
             <button type="button" onClick={() => void handleExportBackup()} aria-label="Exportar copia de seguridad de NOTAZOD"><Icon name="download" />Exportar copia de seguridad</button>
             <button type="button" onClick={() => void handleRestoreBackup()} aria-label="Restaurar copia de seguridad de NOTAZOD"><Icon name="upload" />Restaurar copia de seguridad</button>
@@ -1193,7 +1246,7 @@ function App() {
               </Menu.Target>
               <Menu.Dropdown className="home-menu">
                 <Menu.Item leftSection={<Icon name="external" />} onClick={() => void openCampusWindow()} aria-label="Abrir el Campus de Unimayor en una ventana de NOTAZOD">Abrir Campus</Menu.Item>
-                <Menu.Item leftSection={<Icon name="check" />} onClick={openCampusCheck}>Verificar Campus</Menu.Item>
+                <Menu.Item leftSection={<Icon name="check" />} disabled={homeLocked} rightSection={homeLocked ? <Text size="xs">{SEMESTER_CLOSED_LABEL}</Text> : null} onClick={openCampusCheck}>Verificar Campus</Menu.Item>
                 <Menu.Divider />
                 <Menu.Item leftSection={<Icon name="download" />} onClick={() => void handleExportBackup()} aria-label="Exportar copia de seguridad de NOTAZOD">Exportar copia de seguridad</Menu.Item>
                 <Menu.Item leftSection={<Icon name="upload" />} onClick={() => void handleRestoreBackup()} aria-label="Restaurar copia de seguridad de NOTAZOD">Restaurar copia de seguridad</Menu.Item>
@@ -1213,8 +1266,9 @@ function App() {
               <div className="home-title">
                 <Title order={1}>Hoy, {weekdayName(now.getDay())}</Title>
                 <Group gap="xs">
+                  {homeLocked ? semesterClosedBadge : null}
                   {semesterSelect}
-                  <Button variant="default" leftSection={<Icon name="sync" />} onClick={openCourseSync}>Sincronizar cursos</Button>
+                  <LockHint locked={syncLocked} label={`${SEMESTER_CLOSED_LABEL}: ${syncSemester}`}><Button variant="default" leftSection={<Icon name="sync" />} disabled={syncLocked} onClick={openCourseSync}>Sincronizar cursos</Button></LockHint>
                   <Button leftSection={<Icon name="plus" />} onClick={() => setCourseModal(true)}>Crear curso</Button>
                 </Group>
               </div>
@@ -1299,28 +1353,28 @@ function App() {
             ) : (
               <Stack gap="md">
                 <div className="course-header">
-                  <div><Title order={1} className="course-title" style={courseColorStyle(selectedCourse.color) as CSSProperties}><span className="course-title-dot" aria-hidden="true" />{selectedCourse.name}</Title><Text c="dimmed" size="sm" mt={4}>{courseSubtitle}</Text></div>
+                  <div><Title order={1} className="course-title" style={courseColorStyle(selectedCourse.color) as CSSProperties}><span className="course-title-dot" aria-hidden="true" />{selectedCourse.name}</Title>{courseLocked ? semesterClosedBadge : null}<Text c="dimmed" size="sm" mt={4}>{courseSubtitle}</Text></div>
                   <Group gap="xs">
-                    <Button leftSection={<Icon name="rollCall" />} disabled={!students.length} onClick={() => setRollCallModal(true)}>Tomar asistencia</Button>
-                    <Button color="green" variant="light" disabled={!students.length} onClick={openCampusUpload}>Subir al Campus</Button>
-                    <Menu shadow="md" width={240}><Menu.Target><Button color="pink" variant="filled" disabled={activeState !== "active"}>Calificar ▾</Button></Menu.Target><Menu.Dropdown>{gradeItems.map((item) => <Menu.Item key={item.id} onClick={() => openGradeWalkthrough(item)}>Calificar {item.name}</Menu.Item>)}<Menu.Divider /><Menu.Item onClick={() => openGroupGradeModal()}>Calificar grupo</Menu.Item></Menu.Dropdown></Menu>
-                    <Menu shadow="md" width={220} position="bottom-end"><Menu.Target><Button variant="default" aria-label="Más acciones del curso">⋯</Button></Menu.Target><Menu.Dropdown><Menu.Item color="red" onClick={() => { setDeleteCourseError(""); setDeleteCourseModal(true); }}>Eliminar curso</Menu.Item></Menu.Dropdown></Menu>
+                    <LockHint locked={courseLocked}><Button leftSection={<Icon name="rollCall" />} disabled={!students.length || courseLocked} onClick={() => setRollCallModal(true)}>Tomar asistencia</Button></LockHint>
+                    <LockHint locked={courseLocked}><Button color="green" variant="light" disabled={!students.length || courseLocked} onClick={openCampusUpload}>Subir al Campus</Button></LockHint>
+                    <LockHint locked={courseLocked}><Menu shadow="md" width={240}><Menu.Target><Button color="pink" variant="filled" disabled={periodReadOnly}>Calificar ▾</Button></Menu.Target><Menu.Dropdown>{gradeItems.map((item) => <Menu.Item key={item.id} onClick={() => openGradeWalkthrough(item)}>Calificar {item.name}</Menu.Item>)}<Menu.Divider /><Menu.Item onClick={() => openGroupGradeModal()}>Calificar grupo</Menu.Item></Menu.Dropdown></Menu></LockHint>
+                    <Menu shadow="md" width={220} position="bottom-end"><Menu.Target><Button variant="default" aria-label="Más acciones del curso">⋯</Button></Menu.Target><Menu.Dropdown><Menu.Item color="red" disabled={courseLocked} rightSection={courseLocked ? <Text size="xs">{SEMESTER_CLOSED_LABEL}</Text> : null} onClick={() => { setDeleteCourseError(""); setDeleteCourseModal(true); }}>Eliminar curso</Menu.Item></Menu.Dropdown></Menu>
                   </Group>
                 </div>
                 <Group justify="space-between" wrap="wrap">
                   {viewMode === "attendance" ? <div /> : <SegmentedControl aria-label="Cortes" value={activePeriod?.id ?? ""} data={periods.map((period) => ({ value: period.id, label: <span className={periodState(period) === "locked" ? "corte-locked" : undefined}>{`Corte ${period.number} · ${periodState(period) === "locked" ? "Cerrado" : "Abierto"}`}</span> }))} onChange={(value) => { const index = periods.findIndex((period) => period.id === value); if (index >= 0) void selectPeriod(index); }} />}
                   <SegmentedControl aria-label="Vista" value={viewMode} data={[{ value: "list", label: "Notas" }, { value: "groups", label: "Grupos" }, { value: "attendance", label: "Asistencia" }]} onChange={(value) => setViewMode(value === "groups" || value === "attendance" ? value : "list")} />
                 </Group>
-                {viewMode === "attendance" ? null : <Group justify="space-between" align="flex-end" wrap="wrap"><Group align="flex-end" wrap="wrap" gap="xs"><TextInput aria-label="Buscar estudiante" placeholder="Nombre, código o correo" value={studentSearch} onChange={(event) => setStudentSearch(event.currentTarget.value)} w={240} /><Button color="blue" variant="light" onClick={openSplitEditor} disabled={activeState === "locked"}>Actividades {activePeriod?.activityPercent ?? 40}% · {examLabel} {activePeriod?.examPercent ?? 60}%</Button><Button variant="default" disabled={activeState !== "active"} onClick={() => setActivityModal(true)}>Agregar actividad</Button><Button variant="default" onClick={() => setStudentModal(true)}>Agregar estudiante</Button></Group><Group align="flex-end" wrap="wrap" gap="xs"><Button onClick={openRoulette} disabled={!students.length} style={{ background: "linear-gradient(90deg, #ff3b3b, #ff9500, #ffe135, #2ecc71, #3b82f6, #8b5cf6, #ec4899)", color: "#fff", border: "none", borderRadius: 8, fontWeight: 700, textShadow: "0 1px 2px rgba(0,0,0,0.35)" }}>Ruleta</Button><Menu shadow="md" width={220}><Menu.Target><Button color="violet" variant="light" disabled={!students.length}>Exportar</Button></Menu.Target><Menu.Dropdown><Menu.Item onClick={() => { setExportError(""); setExportModal(true); }}>Exportar imagen</Menu.Item><Menu.Item onClick={() => { setTemplateColumns(["code", "name", "email", ...gradeItems.map((item) => item.id)]); setTemplateModal(true); }}>Exportar planilla</Menu.Item></Menu.Dropdown></Menu><Button variant={activeState === "locked" ? "light" : "default"} color={activeState === "locked" ? "green" : "orange"} onClick={() => void togglePeriodClosed()}>{activeState === "locked" ? "Reabrir corte" : "Cerrar corte"}</Button></Group></Group>}
+                {viewMode === "attendance" ? null : <Group justify="space-between" align="flex-end" wrap="wrap"><Group align="flex-end" wrap="wrap" gap="xs"><TextInput aria-label="Buscar estudiante" placeholder="Nombre, código o correo" value={studentSearch} onChange={(event) => setStudentSearch(event.currentTarget.value)} w={240} /><LockHint locked={courseLocked}><Button color="blue" variant="light" onClick={openSplitEditor} disabled={periodReadOnly}>Actividades {activePeriod?.activityPercent ?? 40}% · {examLabel} {activePeriod?.examPercent ?? 60}%</Button></LockHint><LockHint locked={courseLocked}><Button variant="default" disabled={periodReadOnly} onClick={() => setActivityModal(true)}>Agregar actividad</Button></LockHint><LockHint locked={courseLocked}><Button variant="default" disabled={courseLocked} onClick={() => setStudentModal(true)}>Agregar estudiante</Button></LockHint></Group><Group align="flex-end" wrap="wrap" gap="xs"><Button onClick={openRoulette} disabled={!students.length} style={{ background: "linear-gradient(90deg, #ff3b3b, #ff9500, #ffe135, #2ecc71, #3b82f6, #8b5cf6, #ec4899)", color: "#fff", border: "none", borderRadius: 8, fontWeight: 700, textShadow: "0 1px 2px rgba(0,0,0,0.35)" }}>Ruleta</Button><Menu shadow="md" width={220}><Menu.Target><Button color="violet" variant="light" disabled={!students.length}>Exportar</Button></Menu.Target><Menu.Dropdown><Menu.Item onClick={() => { setExportError(""); setExportModal(true); }}>Exportar imagen</Menu.Item><Menu.Item onClick={() => { setTemplateColumns(["code", "name", "email", ...gradeItems.map((item) => item.id)]); setTemplateModal(true); }}>Exportar planilla</Menu.Item></Menu.Dropdown></Menu><LockHint locked={courseLocked}><Button variant={activeState === "locked" ? "light" : "default"} color={activeState === "locked" ? "green" : "orange"} disabled={courseLocked} onClick={() => void togglePeriodClosed()}>{activeState === "locked" ? "Reabrir corte" : "Cerrar corte"}</Button></LockHint></Group></Group>}
                 {viewMode === "attendance" ? (
-                  <AttendanceView key={selectedCourse.id} courseId={selectedCourse.id} students={students} reload={attendanceReload} focusSessionId={attendanceFocus} />
+                  <AttendanceView key={selectedCourse.id} courseId={selectedCourse.id} students={students} reload={attendanceReload} focusSessionId={attendanceFocus} locked={courseLocked} onLockError={lockRejection} />
                 ) : viewMode === "groups" ? (() => {
                   const unassignedStudents = filteredStudents.filter((studentItem) => !groupForStudent(studentItem.id));
                   const renderUnassignedMember = (studentItem: Student) => (
                     <Group key={studentItem.id} gap="xs" wrap="nowrap">
                       <Text fw={600} size="sm" onClick={() => openStudentDetail(studentItem)} style={{ cursor: "pointer", flex: 1, minWidth: 0 }} truncate>{studentItem.fullName}</Text>
                       <Text size="xs" c="dimmed" style={{ minWidth: 70 }}>{studentItem.code}</Text>
-                      {activeState !== "locked" ? (
+                      {!periodReadOnly ? (
                         <Select
                           size="xs"
                           placeholder="Mover a grupo…"
@@ -1339,7 +1393,7 @@ function App() {
                   const renderGroupMember = (studentItem: Student) => (
                     <Group key={studentItem.id} gap="xs" wrap="nowrap">
                       <Text fw={600} size="sm" onClick={() => openStudentDetail(studentItem)} style={{ cursor: "pointer", flex: 1, minWidth: 0 }} truncate>{studentItem.fullName}</Text>
-                      {activeState !== "locked" ? (
+                      {!periodReadOnly ? (
                         <Button size="xs" color="red" variant="subtle" onClick={() => void handleDropOnGroup(null, studentItem.id)}>Sacar del grupo</Button>
                       ) : null}
                     </Group>
@@ -1347,10 +1401,10 @@ function App() {
                   const groupGrid = (
                     <Stack gap="md">
                       <Group align="flex-end">
-                        <TextInput label="Nombre del grupo" placeholder="Ej. Grupo 1 (vacío = automático)" value={newGroupName} onChange={(event) => setNewGroupName(event.currentTarget.value)} disabled={activeState === "locked"} />
-                        <Button onClick={() => void handleCreateGroup()} disabled={activeState === "locked"}>Crear grupo</Button>
-                        <Button variant="light" onClick={openCopyGroupsModal} disabled={activeState === "locked" || periods.filter((period) => period.id !== activePeriod?.id).length === 0}>Copiar grupos</Button>
-                        <Button variant="default" onClick={() => setGroupManageModal(true)} disabled={!groups.length}>Renombrar o eliminar grupos</Button>
+                        <TextInput label="Nombre del grupo" placeholder="Ej. Grupo 1 (vacío = automático)" value={newGroupName} onChange={(event) => setNewGroupName(event.currentTarget.value)} disabled={periodReadOnly} />
+                        <LockHint locked={courseLocked}><Button onClick={() => void handleCreateGroup()} disabled={periodReadOnly}>Crear grupo</Button></LockHint>
+                        <LockHint locked={courseLocked}><Button variant="light" onClick={openCopyGroupsModal} disabled={periodReadOnly || periods.filter((period) => period.id !== activePeriod?.id).length === 0}>Copiar grupos</Button></LockHint>
+                        <LockHint locked={courseLocked}><Button variant="default" onClick={() => setGroupManageModal(true)} disabled={!groups.length || courseLocked}>Renombrar o eliminar grupos</Button></LockHint>
                       </Group>
                       <SimpleGrid cols={{ base: 1, md: 2, lg: 3 }}>
                         {groups.map((group) => {
@@ -1361,8 +1415,8 @@ function App() {
                                 <Group justify="space-between">
                                   <Title order={5}>{group.name}</Title>
                                   <Group gap="xs">
-                                    <Button size="xs" color="grape" variant="light" disabled={activeState === "locked"} onClick={() => openGroupGradeModal(group.id)}>Calificar grupo</Button>
-                                    <Button size="xs" color="red" variant="light" disabled={activeState === "locked"} onClick={() => openDeleteGroupConfirm(group)}>Eliminar grupo</Button>
+                                    <LockHint locked={courseLocked}><Button size="xs" color="grape" variant="light" disabled={periodReadOnly} onClick={() => openGroupGradeModal(group.id)}>Calificar grupo</Button></LockHint>
+                                    <LockHint locked={courseLocked}><Button size="xs" color="red" variant="light" disabled={periodReadOnly} onClick={() => openDeleteGroupConfirm(group)}>Eliminar grupo</Button></LockHint>
                                   </Group>
                                 </Group>
                                 {memberStudents.length ? (
@@ -1395,7 +1449,7 @@ function App() {
                   <div>
                     <Table.ScrollContainer minWidth={760}>
                       <Table className="grade-table heat-table" highlightOnHover withTableBorder>
-                        <Table.Thead><Table.Tr><Table.Th>#</Table.Th><Table.Th>Estudiante</Table.Th>{gradeItems.map((item) => <Table.Th key={item.id} className="editable-header heat-header" onClick={() => openRenameActivity(item)} title="Editar nombre">{item.name} ✎</Table.Th>)}<Table.Th className="heat-header">Nota del corte</Table.Th><Table.Th className="heat-header">Acumulada</Table.Th>{activePeriod?.number === 3 ? <Table.Th className="heat-header">Nota final</Table.Th> : null}<Table.Th className="heat-header">Campus</Table.Th></Table.Tr></Table.Thead>
+                        <Table.Thead><Table.Tr><Table.Th>#</Table.Th><Table.Th>Estudiante</Table.Th>{gradeItems.map((item) => <Table.Th key={item.id} className="editable-header heat-header" onClick={() => openRenameActivity(item)} title={courseLocked ? SEMESTER_CLOSED_LABEL : "Editar nombre"}>{item.name}{courseLocked ? null : " ✎"}</Table.Th>)}<Table.Th className="heat-header">Nota del corte</Table.Th><Table.Th className="heat-header">Acumulada</Table.Th>{activePeriod?.number === 3 ? <Table.Th className="heat-header">Nota final</Table.Th> : null}<Table.Th className="heat-header">Campus</Table.Th></Table.Tr></Table.Thead>
                         <Table.Tbody>{visibleStudents.map((item, studentIndex) => {
                           const status = studentStatuses.get(item.id)!;
                           const summary = courseCalculation(item.id);
@@ -1407,7 +1461,7 @@ function App() {
                                 const grade = gradeFor(item.id, gradeItem.id);
                                 const tint = heatTint(grade);
                                 const tintStyle = tint.kind === "graded" ? { "--heat-color": `var(${tint.token})`, "--heat-percent": `${tint.percent}%` } as CSSProperties : undefined;
-                                return <Table.Td key={gradeItem.id} className={`grade-cell heat-cell heat-${tint.kind}`} style={tintStyle} onClick={() => openGradeWalkthrough(gradeItem, students.findIndex((studentItem) => studentItem.id === item.id))} title={activeState === "active" ? "Editar nota" : "Corte cerrado"}>{tint.kind === "graded" && grade ? grade.value.toFixed(1).replace(".", ",") : tint.kind === "pending" ? "Pend." : "—"}</Table.Td>;
+                                return <Table.Td key={gradeItem.id} className={`grade-cell heat-cell heat-${tint.kind}`} style={tintStyle} onClick={() => openGradeWalkthrough(gradeItem, students.findIndex((studentItem) => studentItem.id === item.id))} title={courseLocked ? SEMESTER_CLOSED_LABEL : activeState === "active" ? "Editar nota" : "Corte cerrado"}>{tint.kind === "graded" && grade ? grade.value.toFixed(1).replace(".", ",") : tint.kind === "pending" ? "Pend." : "—"}</Table.Td>;
                               })}
                               <Table.Td className={`period-grade-cell ${isAtRisk(status.periodGrade) ? "is-failing" : "is-passing"}`} title={activeState === "active" ? "Corte abierto: la nota puede cambiar" : "Corte cerrado"}>{status.periodGrade.toFixed(1).replace(".", ",")}</Table.Td>
                               <Table.Td className="summary-cell">{summary.accumulated === null ? <Text c="dimmed" span>—</Text> : summary.accumulated.toFixed(1).replace(".", ",")}</Table.Td>
@@ -1462,7 +1516,7 @@ function App() {
           </Group>
         </Stack>
       </Modal>
-      <Modal opened={studentDetailModal} onClose={() => setStudentDetailModal(false)} title={selectedStudent?.fullName ?? "Estudiante"} centered size="lg"><Stack>{selectedStudent ? <><Text size="sm">Código: <b>{selectedStudent.code}</b></Text><Text size="sm">Documento: <b>{selectedStudent.documentId}</b></Text><Text size="sm">Correo institucional: <b>{selectedStudent.institutionalEmail}</b></Text><Text size="sm">Correo personal: <b>{selectedStudent.personalEmail}</b></Text>{periods.map((period) => <Card key={period.id} withBorder><Stack gap="xs"><Group justify="space-between"><Text fw={700}>Corte {period.number}</Text><Badge color={period.closed ? "gray" : "green"}>{period.closed ? "Cerrado" : "Abierto"}</Badge></Group>{(itemsByPeriod[period.id] ?? []).map((item) => { const grade = gradeFor(selectedStudent.id, item.id); return <Group key={item.id} justify="space-between"><Text size="sm">{item.name}</Text><Button size="xs" variant="light" disabled={Boolean(period.closed)} onClick={() => { setStudentDetailModal(false); openGradeWalkthrough(item, students.findIndex((studentItem) => studentItem.id === selectedStudent.id)); }}>{grade ? (grade.pending ? "Pendiente 0,0" : grade.value.toFixed(1).replace(".", ",")) : "Sin nota"}</Button></Group>; })}</Stack></Card>)}</> : null}</Stack></Modal>
+      <Modal opened={studentDetailModal} onClose={() => setStudentDetailModal(false)} title={selectedStudent?.fullName ?? "Estudiante"} centered size="lg"><Stack>{selectedStudent ? <><Text size="sm">Código: <b>{selectedStudent.code}</b></Text><Text size="sm">Documento: <b>{selectedStudent.documentId}</b></Text><Text size="sm">Correo institucional: <b>{selectedStudent.institutionalEmail}</b></Text><Text size="sm">Correo personal: <b>{selectedStudent.personalEmail}</b></Text>{periods.map((period) => <Card key={period.id} withBorder><Stack gap="xs"><Group justify="space-between"><Text fw={700}>Corte {period.number}</Text><Badge color={period.closed ? "gray" : "green"}>{period.closed ? "Cerrado" : "Abierto"}</Badge></Group>{(itemsByPeriod[period.id] ?? []).map((item) => { const grade = gradeFor(selectedStudent.id, item.id); return <Group key={item.id} justify="space-between"><Text size="sm">{item.name}</Text><Button size="xs" variant="light" disabled={Boolean(period.closed) || courseLocked} title={courseLocked ? SEMESTER_CLOSED_LABEL : undefined} onClick={() => { setStudentDetailModal(false); openGradeWalkthrough(item, students.findIndex((studentItem) => studentItem.id === selectedStudent.id)); }}>{grade ? (grade.pending ? "Pendiente 0,0" : grade.value.toFixed(1).replace(".", ",")) : "Sin nota"}</Button></Group>; })}</Stack></Card>)}</> : null}</Stack></Modal>
       <Modal opened={rouletteModal} onClose={closeRoulette} title={`Ruleta · ${selectedCourse?.name ?? ""}`} centered><Stack align="center"><Group justify="center"><Text c="dimmed" size="sm">{students.length} {students.length === 1 ? "estudiante" : "estudiantes"} en este curso</Text><Switch size="sm" label="Voz" checked={rouletteVoiceEnabled} onChange={(event) => setRouletteVoiceEnabled(event.currentTarget.checked)} /></Group>{rouletteWinner ? <Stack align="center" gap={4}><Title order={3}>Jugador {rouletteWinner.fullName}, eliminado</Title><Text size="sm" c="dimmed">Código: {rouletteWinner.code}</Text></Stack> : rouletteSpinning ? <Title order={3} c="dimmed">{rouletteDisplayName}</Title> : <Text c="dimmed">Presioná elegir al azar para empezar</Text>}<Group justify="flex-end"><Button variant="default" onClick={closeRoulette}>Cerrar</Button><Button onClick={spinRoulette} disabled={!students.length || rouletteSpinning}>{rouletteSpinning ? "Girando…" : "Elegir al azar"}</Button></Group></Stack></Modal>
       <Modal opened={deleteCourseModal} onClose={() => { setDeleteCourseModal(false); setDeleteConfirmation(""); setDeleteCourseError(""); }} title="Eliminar curso" centered><Stack><Text c="red">Esta acción elimina permanentemente estudiantes, actividades y notas.</Text><Text size="sm">Escribí exactamente <b>{selectedCourse?.name}</b> para confirmar.</Text><TextInput label="Confirmación" value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.currentTarget.value)} autoFocus />{deleteCourseError ? <Text c="red" size="sm" role="alert">{deleteCourseError}</Text> : null}<Group justify="flex-end"><Button variant="default" onClick={() => setDeleteCourseModal(false)}>Cancelar</Button><Button color="red" onClick={() => void handleDeleteCourse()} disabled={deleteConfirmation.trim() !== selectedCourse?.name}>Eliminar definitivamente</Button></Group></Stack></Modal>
       <Modal opened={courseModal} onClose={() => setCourseModal(false)} title="Crear curso" centered><Stack><TextInput label="Nombre del curso" placeholder="Ej. Cálculo I" value={name} onChange={(event) => setName(event.currentTarget.value)} required /><TextInput label="Semestre" value={semester} onChange={(event) => setSemester(event.currentTarget.value)} required /><Text size="sm" c="dimmed">Se crearán tres cortes abiertos. Podés cerrar o reabrir cada corte manualmente cuando quieras.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setCourseModal(false)}>Cancelar</Button><Button onClick={handleCreateCourse} disabled={!name.trim()}>Crear curso</Button></Group></Stack></Modal>
@@ -1563,10 +1617,10 @@ function App() {
       <Modal opened={splitModal} onClose={() => setSplitModal(false)} title={`Porcentajes · Corte ${activePeriod?.number ?? ""}`} centered><Stack><Text size="sm" c="dimmed">La suma debe ser exactamente 100%.</Text><NumberInput label="Actividades" suffix=" %" min={0} max={100} value={activityPercent} onChange={(value) => { const next = typeof value === "number" ? value : 0; setActivityPercent(next); setExamPercent(100 - next); }} /><NumberInput label={examLabel} suffix=" %" min={0} max={100} value={examPercent} onChange={(value) => { const next = typeof value === "number" ? value : 0; setExamPercent(next); setActivityPercent(100 - next); }} /><Text c={activityPercent + examPercent === 100 ? "green" : "red"}>Total: {activityPercent + examPercent}%</Text><Group justify="flex-end"><Button variant="default" onClick={() => setSplitModal(false)}>Cancelar</Button><Button onClick={() => void saveSplit()} disabled={activityPercent + examPercent !== 100}>Guardar</Button></Group></Stack></Modal>
       <Modal opened={groupManageModal} onClose={() => { setGroupManageModal(false); setRenameGroupTarget(null); setRenameGroupName(""); }} title={`Grupos · Corte ${activePeriod?.number ?? ""}`} centered>
         <Stack>
-          {activeState === "locked" ? <Text size="sm" c="dimmed">Este corte está cerrado. No se pueden crear, renombrar ni eliminar grupos.</Text> : null}
+          {courseLocked ? <Text size="sm" c="dimmed">{SEMESTER_CLOSED_LABEL}. No se pueden crear, renombrar ni eliminar grupos.</Text> : activeState === "locked" ? <Text size="sm" c="dimmed">Este corte está cerrado. No se pueden crear, renombrar ni eliminar grupos.</Text> : null}
           <Group align="flex-end">
-            <TextInput label="Nombre del grupo" placeholder="Ej. Grupo 1 (vacío = automático)" value={newGroupName} onChange={(event) => setNewGroupName(event.currentTarget.value)} disabled={activeState === "locked"} />
-            <Button onClick={() => void handleCreateGroup()} disabled={activeState === "locked"}>Crear</Button>
+            <TextInput label="Nombre del grupo" placeholder="Ej. Grupo 1 (vacío = automático)" value={newGroupName} onChange={(event) => setNewGroupName(event.currentTarget.value)} disabled={periodReadOnly} />
+            <Button onClick={() => void handleCreateGroup()} disabled={periodReadOnly}>Crear</Button>
           </Group>
           <Stack gap="xs">
             {groups.length ? groups.map((group) => (
@@ -1581,8 +1635,8 @@ function App() {
                   <>
                     <Text>{group.name}</Text>
                     <Group gap="xs">
-                      <Button size="xs" variant="default" onClick={() => openRenameGroup(group)} disabled={activeState === "locked"}>Renombrar</Button>
-                      <Button size="xs" color="red" variant="subtle" onClick={() => openDeleteGroupConfirm(group)} disabled={activeState === "locked"}>Eliminar</Button>
+                      <Button size="xs" variant="default" onClick={() => openRenameGroup(group)} disabled={periodReadOnly}>Renombrar</Button>
+                      <Button size="xs" color="red" variant="subtle" onClick={() => openDeleteGroupConfirm(group)} disabled={periodReadOnly}>Eliminar</Button>
                     </Group>
                   </>
                 )}
@@ -1622,24 +1676,25 @@ function App() {
       </Modal>
       <Modal opened={groupGradeModal} onClose={() => setGroupGradeModal(false)} title="Calificar grupo" centered>
         <Stack>
-          {activeState === "locked" ? <Text size="sm" c="dimmed">Este corte está cerrado. No se pueden calificar grupos.</Text> : null}
-          <Select label="Grupo" placeholder="Elegí un grupo" data={groups.map((group) => ({ value: group.id, label: group.name }))} value={groupGradeGroupId} onChange={(value) => { setGroupGradeGroupId(value); setGroupGradeError(""); }} disabled={activeState === "locked"} />
-          <Select label="Actividad" placeholder="Elegí una actividad" data={gradeItems.map((item) => ({ value: item.id, label: item.name }))} value={groupGradeItemId} onChange={(value) => { setGroupGradeItemId(value); setGroupGradeError(""); }} disabled={activeState === "locked"} />
-          <TextInput label="Nota (0,0 a 5,0)" value={groupGradeValue} error={groupGradeError} inputMode="decimal" onChange={(event) => { setGroupGradeValue(event.currentTarget.value); setGroupGradeError(""); }} disabled={activeState === "locked"} />
+          {courseLocked ? <Text size="sm" c="dimmed">{SEMESTER_CLOSED_LABEL}. No se pueden calificar grupos.</Text> : activeState === "locked" ? <Text size="sm" c="dimmed">Este corte está cerrado. No se pueden calificar grupos.</Text> : null}
+          <Select label="Grupo" placeholder="Elegí un grupo" data={groups.map((group) => ({ value: group.id, label: group.name }))} value={groupGradeGroupId} onChange={(value) => { setGroupGradeGroupId(value); setGroupGradeError(""); }} disabled={periodReadOnly} />
+          <Select label="Actividad" placeholder="Elegí una actividad" data={gradeItems.map((item) => ({ value: item.id, label: item.name }))} value={groupGradeItemId} onChange={(value) => { setGroupGradeItemId(value); setGroupGradeError(""); }} disabled={periodReadOnly} />
+          <TextInput label="Nota (0,0 a 5,0)" value={groupGradeValue} error={groupGradeError} inputMode="decimal" onChange={(event) => { setGroupGradeValue(event.currentTarget.value); setGroupGradeError(""); }} disabled={periodReadOnly} />
           <Text size="xs" c="dimmed">Dejar la nota vacía la marca como pendiente para todos los integrantes del grupo.</Text>
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setGroupGradeModal(false)}>Cancelar</Button>
-            <Button onClick={() => void handleSaveGroupGrade()} disabled={activeState === "locked"}>Guardar</Button>
+            <Button onClick={() => void handleSaveGroupGrade()} disabled={periodReadOnly}>Guardar</Button>
           </Group>
         </Stack>
       </Modal>
-      <Modal opened={gradeModal} onClose={() => setGradeModal(false)} title={gradeItem ? `Calificar · ${gradeItem.name}` : "Calificar"} centered size="560px" onKeyDown={(event) => { const key = event.key.toLowerCase(); if (key === "enter") { event.preventDefault(); if (event.ctrlKey) { void clearGrade(event.shiftKey ? -1 : 1); } else { void commitGrade(event.shiftKey ? -1 : 1); } return; } if (key === "escape") { event.preventDefault(); setGradeModal(false); return; } if (key === "l") { event.preventDefault(); void commitGrade(1); return; } if (key === "h") { event.preventDefault(); void commitGrade(-1); return; } if (key === "z" && event.ctrlKey) { event.preventDefault(); void undoGrade(); return; } }}><Stack><Text c="dimmed">{(() => { const indexes = gradeItem ? gradeableStudentIndexes(gradeItem.id) : []; const position = indexes.indexOf(gradeIndex); return position >= 0 ? `Por calificar ${position + 1} de ${indexes.length}` : "Editando estudiante"; })()}</Text><Title order={3}>{students[gradeIndex]?.fullName}</Title><Text size="sm" c="dimmed">Código {students[gradeIndex]?.code}</Text><TextInput ref={gradeInputRef} label="Nota (0,0 a 5,0)" value={gradeValue} error={gradeError} autoFocus inputMode="decimal" onChange={(event) => { setGradeValue(event.currentTarget.value); setGradeError(""); }} /><Group justify="space-between" wrap="nowrap"><Button variant="default" onClick={() => void commitGrade(-1)} disabled={gradeIndex === 0}>Anterior <span className="shortcut">Shift+Enter · H</span></Button><Button variant="light" color="gray" onClick={() => void clearGrade(1)}>Quitar nota <span className="shortcut">Ctrl+Enter</span></Button><Button onClick={() => void commitGrade(1)}>Siguiente <span className="shortcut">Enter · L</span></Button></Group><Group justify="space-between"><Button variant="subtle" onClick={openGradeHistory} disabled={!gradeHistory.length}>Historial</Button><Button variant="subtle" color="orange" onClick={() => void undoGrade()} disabled={activeState === "locked" || !gradeHistory.some((entry) => !entry.undone)}>Deshacer <span className="shortcut">Ctrl+Z</span></Button></Group></Stack></Modal>
+      <Modal opened={gradeModal} onClose={() => setGradeModal(false)} title={gradeItem ? `Calificar · ${gradeItem.name}` : "Calificar"} centered size="560px" onKeyDown={(event) => { const key = event.key.toLowerCase(); if (key === "enter") { event.preventDefault(); if (event.ctrlKey) { void clearGrade(event.shiftKey ? -1 : 1); } else { void commitGrade(event.shiftKey ? -1 : 1); } return; } if (key === "escape") { event.preventDefault(); setGradeModal(false); return; } if (key === "l") { event.preventDefault(); void commitGrade(1); return; } if (key === "h") { event.preventDefault(); void commitGrade(-1); return; } if (key === "z" && event.ctrlKey) { event.preventDefault(); void undoGrade(); return; } }}><Stack><Text c="dimmed">{(() => { const indexes = gradeItem ? gradeableStudentIndexes(gradeItem.id) : []; const position = indexes.indexOf(gradeIndex); return position >= 0 ? `Por calificar ${position + 1} de ${indexes.length}` : "Editando estudiante"; })()}</Text><Title order={3}>{students[gradeIndex]?.fullName}</Title><Text size="sm" c="dimmed">Código {students[gradeIndex]?.code}</Text><TextInput ref={gradeInputRef} label="Nota (0,0 a 5,0)" value={gradeValue} error={gradeError} autoFocus inputMode="decimal" onChange={(event) => { setGradeValue(event.currentTarget.value); setGradeError(""); }} /><Group justify="space-between" wrap="nowrap"><Button variant="default" onClick={() => void commitGrade(-1)} disabled={gradeIndex === 0}>Anterior <span className="shortcut">Shift+Enter · H</span></Button><Button variant="light" color="gray" onClick={() => void clearGrade(1)}>Quitar nota <span className="shortcut">Ctrl+Enter</span></Button><Button onClick={() => void commitGrade(1)}>Siguiente <span className="shortcut">Enter · L</span></Button></Group><Group justify="space-between"><Button variant="subtle" onClick={openGradeHistory} disabled={!gradeHistory.length}>Historial</Button><Button variant="subtle" color="orange" onClick={() => void undoGrade()} disabled={periodReadOnly || !gradeHistory.some((entry) => !entry.undone)}>Deshacer <span className="shortcut">Ctrl+Z</span></Button></Group></Stack></Modal>
       <Modal opened={rollCallModal} onClose={() => setRollCallModal(false)} title="Tomar asistencia" centered size="560px">
         {selectedCourse ? (
           <RollCallForm
             courseId={selectedCourse.id}
             schedules={(selectedCourse.campusGroups ?? []).map((group) => group.schedule)}
             students={students}
+            onLockError={lockRejection}
             onCancel={() => setRollCallModal(false)}
             onSaved={(session) => { setRollCallModal(false); setAttendanceFocus(session.id); setAttendanceReload((value) => value + 1); setViewMode("attendance"); }}
           />
@@ -1689,7 +1744,7 @@ function HourMarks({ states }: { states: AttendanceState[] }) {
 }
 
 // S1, S2: everyone starts present; the name toggles every hour, an hour button toggles that hour.
-function RollCallForm({ courseId, schedules, students, onCancel, onSaved }: { courseId: string; schedules: string[]; students: Student[]; onCancel: () => void; onSaved: (session: AttendanceSession) => void }) {
+function RollCallForm({ courseId, schedules, students, onLockError, onCancel, onSaved }: { courseId: string; schedules: string[]; students: Student[]; onLockError: (cause: unknown) => string | null; onCancel: () => void; onSaved: (session: AttendanceSession) => void }) {
   const [defaults] = useState(() => rollCallDefaults(schedules, new Date()));
   const [date, setDate] = useState(defaults.date);
   const [startTime, setStartTime] = useState(defaults.startTime);
@@ -1731,7 +1786,7 @@ function RollCallForm({ courseId, schedules, students, onCancel, onSaved }: { co
     try {
       onSaved(await createAttendanceSession(courseId, { date, startTime, hours }, absences));
     } catch (cause) {
-      setSaveError(`No se pudo guardar la asistencia. No se guardó nada. Detalle: ${errorDetail(cause)}`);
+      setSaveError(onLockError(cause) ?? `No se pudo guardar la asistencia. No se guardó nada. Detalle: ${errorDetail(cause)}`);
       setSaving(false);
     }
   }
@@ -1834,7 +1889,7 @@ function RollCallForm({ courseId, schedules, students, onCancel, onSaved }: { co
 }
 
 // S6: sessions newest first on the left, the selected session's hours per student on the right.
-function AttendanceView({ courseId, students, reload, focusSessionId }: { courseId: string; students: Student[]; reload: number; focusSessionId: string | null }) {
+function AttendanceView({ courseId, students, reload, focusSessionId, locked, onLockError }: { courseId: string; students: Student[]; reload: number; focusSessionId: string | null; locked: boolean; onLockError: (cause: unknown) => string | null }) {
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [totals, setTotals] = useState<AttendanceTotal[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1900,7 +1955,7 @@ function AttendanceView({ courseId, students, reload, focusSessionId }: { course
                     <Table.Td>{states.length ? <HourMarks states={states} /> : <Text c="dimmed" span title="No estaba en el curso cuando se tomó esta lista">—</Text>}</Table.Td>
                     <Table.Td>{counts.absent ? <span className="attendance-pill" data-tone="failing">{counts.absent}</span> : counts.justified ? <span className="attendance-pill" data-tone="locked">Justificada</span> : <Text c="dimmed" span>—</Text>}</Table.Td>
                     <Table.Td className="attendance-total" title={total ? `Faltas en el curso: ${courseTotalLabel(total.absentHours, total.recordedHours)}` : "Sin horas registradas"}>{total ? <>{total.absentHours} <Text c="dimmed" size="xs" span>/ {total.recordedHours} h</Text></> : <Text c="dimmed" span>—</Text>}</Table.Td>
-                    <Table.Td><Button variant="subtle" size="compact-sm" disabled={!states.length} aria-label={`Corregir asistencia de ${student.fullName}`} onClick={() => setCorrection({ student, states })}>Corregir</Button></Table.Td>
+                    <Table.Td><LockHint locked={locked}><Button variant="subtle" size="compact-sm" disabled={!states.length || locked} aria-label={`Corregir asistencia de ${student.fullName}`} onClick={() => setCorrection({ student, states })}>Corregir</Button></LockHint></Table.Td>
                   </Table.Tr>
                 );
               })}
@@ -1913,14 +1968,14 @@ function AttendanceView({ courseId, students, reload, focusSessionId }: { course
         <span className="attendance-hour" data-state="absent">F</span>Falta (cuenta por hora)
       </p>
       <Modal opened={!!correction} onClose={() => setCorrection(null)} title="Corregir falta" centered size="560px">
-        {correction && selected ? <CorrectionForm session={selected} student={correction.student} states={correction.states} onCancel={() => setCorrection(null)} onSaved={() => { setCorrection(null); setRefresh((value) => value + 1); }} /> : null}
+        {correction && selected ? <CorrectionForm session={selected} student={correction.student} states={correction.states} onLockError={onLockError} onCancel={() => setCorrection(null)} onSaved={() => { setCorrection(null); setRefresh((value) => value + 1); }} /> : null}
       </Modal>
     </div>
   );
 }
 
 // S8: tap each hour (with its real time) ✓/F and see Antes → Ahora; saved as one "edit" correction.
-function CorrectionForm({ session, student, states, onCancel, onSaved }: { session: AttendanceSession; student: Student; states: AttendanceState[]; onCancel: () => void; onSaved: () => void }) {
+function CorrectionForm({ session, student, states, onLockError, onCancel, onSaved }: { session: AttendanceSession; student: Student; states: AttendanceState[]; onLockError: (cause: unknown) => string | null; onCancel: () => void; onSaved: () => void }) {
   const [edited, setEdited] = useState<AttendanceState[]>(states);
   const [history, setHistory] = useState<AttendanceHistoryEntry[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1943,7 +1998,7 @@ function CorrectionForm({ session, student, states, onCancel, onSaved }: { sessi
       await correctAttendance(session.id, student.id, { action: "edit", states: edited });
       onSaved();
     } catch (cause) {
-      setSaveError(`No se pudo guardar la corrección. No se cambió nada. Detalle: ${errorDetail(cause)}`);
+      setSaveError(onLockError(cause) ?? `No se pudo guardar la corrección. No se cambió nada. Detalle: ${errorDetail(cause)}`);
       setSaving(false);
     }
   }
