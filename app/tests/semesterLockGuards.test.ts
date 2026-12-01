@@ -327,31 +327,69 @@ async function assertRejectedUnchanged(dbName, call, message = MESSAGE) {
   assert.equal(backups, backupsBefore);
 }
 
-test("S5: a create sync whose own Campus corte 3 closed past the grace writes nothing", async () => {
+// L9: a sync into a still-open semester imports everything, then stores its Campus dates last.
+const importCorte1 = (code) => [{ period: 1, grades: [{ code, value: 4.5 }] }];
+const named = (action, courseName) => ({ ...action, courseName });
+
+test("S5, L9: a late create sync imports its students and corte grades, then the semester is locked", async () => {
   const dbName = "sync-create-late.db";
   const db = await openDb(dbName);
-  const open = await db.createCourse("Abierto", "2026-2");
 
-  await assertRejectedUnchanged(dbName, () => db.applyCourseSync([
-    addSyncAction(open, [], [studentDraft(open.id, 1)]),
-    createAction(LOCKED, [campusGroup("k1", lockedEnd())], [studentDraft("", 2)]),
-  ]));
-  assert.deepEqual((await db.listCourses()).map((course) => course.name), ["Abierto"]);
+  const results = await db.applyCourseSync([{ ...createAction(LOCKED, [campusGroup("k1", lockedEnd())], [studentDraft("", 1), studentDraft("", 2)]), periodImports: importCorte1("1") }]);
+
+  assert.deepEqual(results.map(({ added, failed, imported, importSkipped }) => ({ added, failed, imported, importSkipped })), [{ added: 2, failed: [], imported: [{ period: 1, grades: 1 }], importSkipped: [] }]);
+  const [course] = await db.listCourses();
+  assert.equal(course.students, 2);
+  assert.deepEqual((await db.listGrades(course.id)).map((grade) => grade.value), [4.5]);
+  assert.deepEqual((await db.listCampusModuleInfo()).map((info) => info.periods), [[{ period: 3, opens: null, closes: lockedEnd() }]]);
+  assert.equal(await db.isSemesterLocked(LOCKED), true);
+  await assertRejectedUnchanged(dbName, () => db.createStudent(studentDraft(course.id, 3)));
+  await assertRejectedUnchanged(dbName, () => db.deleteCourse(course.id));
 });
 
-test("S5: an add sync whose own Campus corte 3 closed past the grace writes nothing", async () => {
-  const dbName = "sync-add-late.db";
-  const db = await openDb(dbName);
-  const course = await db.createCourse("Sin fechas", LOCKED);
-  await db.listPeriods(course.id);
+test("S5, L9: a late add sync to an open course imports, then the semester is locked", async () => {
+  // Without stored dates, and replacing a stored open date of the same group with a late one.
+  for (const storedOpen of [false, true]) {
+    const dbName = `sync-add-late-${storedOpen}.db`;
+    const db = await openDb(dbName);
+    const course = await db.createCourse("Sin fechas", LOCKED);
+    await db.listPeriods(course.id);
+    if (storedOpen) setCampusCorte3Closes(dbName, course.id, lastOpenEnd(), "k1");
 
-  // No stored dates yet: the incoming date alone would lock the semester.
-  await assertRejectedUnchanged(dbName, () => db.applyCourseSync([addSyncAction(course, [campusGroup("k1", lockedEnd())], [studentDraft(course.id, 1)])]));
-  // A stored open date that this sync replaces with a late one does not keep the semester open.
-  setCampusCorte3Closes(dbName, course.id, lastOpenEnd(), "k1");
-  await assertRejectedUnchanged(dbName, () => db.applyCourseSync([addSyncAction(course, [campusGroup("k1", lockedEnd())], [studentDraft(course.id, 1)])]));
-  assert.equal(await db.isSemesterLocked(LOCKED), false);
+    const [result] = await db.applyCourseSync([{ ...addSyncAction(course, [campusGroup("k1", lockedEnd())], [studentDraft(course.id, 1)]), periodImports: importCorte1("1") }]);
+
+    assert.deepEqual({ added: result.added, failed: result.failed, imported: result.imported }, { added: 1, failed: [], imported: [{ period: 1, grades: 1 }] });
+    assert.equal(await db.isSemesterLocked(LOCKED), true);
+    await assertRejectedUnchanged(dbName, () => db.setCourseColor(course.id, "teal"));
+  }
 });
+
+for (const order of [["late", "recent"], ["recent", "late"]]) {
+  const closes = { late: lockedEnd, recent: lastOpenEnd };
+
+  test(`S5, L9: creates with ${order.join(" then ")} corte 3 dates add every student and leave the semester open`, async () => {
+    const dbName = `sync-mixed-create-${order.join("-")}.db`;
+    const db = await openDb(dbName);
+
+    const results = await db.applyCourseSync(order.map((kind, index) => named(createAction(LOCKED, [campusGroup(`k-${kind}`, closes[kind]())], [studentDraft("", index + 1)]), `Curso ${kind}`)));
+
+    assert.deepEqual(results.map(({ courseName, added, failed }) => ({ courseName, added, failed })), order.map((kind) => ({ courseName: `Curso ${kind}`, added: 1, failed: [] })));
+    assert.deepEqual((await db.listCourses()).map((course) => course.students), [1, 1]);
+    assert.equal(await db.isSemesterLocked(LOCKED), false, "the recent date keeps the semester open");
+  });
+
+  test(`S5, L9: adds with ${order.join(" then ")} corte 3 dates add every student and leave the semester open`, async () => {
+    const dbName = `sync-mixed-add-${order.join("-")}.db`;
+    const db = await openDb(dbName);
+    const courses = { late: await db.createCourse("Curso late", LOCKED), recent: await db.createCourse("Curso recent", LOCKED) };
+
+    const results = await db.applyCourseSync(order.map((kind, index) => addSyncAction(courses[kind], [campusGroup(`k-${kind}`, closes[kind]())], [studentDraft(courses[kind].id, index + 1)])));
+
+    assert.deepEqual(results.map(({ courseName, added, failed }) => ({ courseName, added, failed })), order.map((kind) => ({ courseName: `Curso ${kind}`, added: 1, failed: [] })));
+    assert.deepEqual((await db.listCourses()).map((course) => course.students), [1, 1]);
+    assert.equal(await db.isSemesterLocked(LOCKED), false, "the recent date keeps the semester open");
+  });
+}
 
 test("S3: a sync bringing a later corte 3 date cannot reopen a locked semester", async () => {
   const seed = await seedLocked();
