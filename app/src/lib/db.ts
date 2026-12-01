@@ -342,15 +342,21 @@ export async function listCourses(): Promise<Course[]> {
 // S2, S3: a semester's lock, from the Campus corte 3 closing date of every synced group of its courses (the
 // dates the home screen shows, same rows as listCampusModuleInfo) and the local today. periods.end is an
 // internal default and is not used (L8). Read only.
-async function semesterLocked(db: Database, semester: string) {
-  const rows = await db.select<{ periodDates: string | null }[]>(`
-    SELECT m.period_dates AS periodDates
+// `incoming` projects a sync: its groups' dates replace the stored ones of the same (course, Campus key), as
+// applyCourseSync writes them; courseId is null for a course the sync creates.
+type IncomingCampusDates = { courseId: string | null; key: string; periodDates: string };
+const corte3Closes = (periodDates: string | null) => decodeModuleInfo(periodDates, null).periods.filter((period) => period.period === 3).map((period) => period.closes);
+
+async function semesterLocked(db: Database, semester: string, incoming: IncomingCampusDates[] = []) {
+  const rows = await db.select<{ courseId: string; key: string; periodDates: string | null }[]>(`
+    SELECT m.course_id AS courseId, m.campus_key AS key, m.period_dates AS periodDates
     FROM campus_group_module_info m
     JOIN campus_course_groups g ON g.course_id = m.course_id AND g.campus_key = m.campus_key
     JOIN courses c ON c.id = m.course_id
     WHERE c.semester = $1
   `, [semester]);
-  const closes = rows.flatMap((row) => decodeModuleInfo(row.periodDates, null).periods.filter((period) => period.period === 3).map((period) => period.closes));
+  const kept = rows.filter((row) => !incoming.some((group) => group.courseId === row.courseId && group.key === row.key));
+  const closes = [...kept, ...incoming].flatMap((row) => corte3Closes(row.periodDates));
   return isSemesterLockedOn(closes, localIsoDate(new Date()));
 }
 
@@ -561,6 +567,7 @@ export async function deleteGradeItem(itemId: string) {
 export async function createGradeItem(courseId: string, periodId: string, name: string, isExam = 0): Promise<GradeItem> {
   const db = await getDatabase();
   await assertCourseEditable(db, "course", courseId);
+  await assertCourseEditable(db, "period", periodId);
   const period = await db.select<{ closed: number }[]>("SELECT closed FROM periods WHERE id = $1", [periodId]);
   if (period[0]?.closed) throw new Error("Period is closed");
   const id = crypto.randomUUID();
@@ -1012,10 +1019,21 @@ async function importCampusPeriod(courseId: string, periodNumber: number, grades
 // An internal backup is taken first. A failing student is reported and the rest continue.
 export async function applyCourseSync(plan: SyncAction[]): Promise<SyncResult[]> {
   const db = await getDatabase();
-  // S5: the whole plan is refused before the backup or any write when one action targets a locked semester.
+  // S3, S5: the whole plan is refused before the backup or any write when a target semester is locked now, or
+  // would be once the plan's own Campus dates are stored (it would lock mid-plan and drop the rest silently).
+  const incomingBySemester = new Map<string, IncomingCampusDates[]>();
   for (const action of plan) {
-    if (action.kind === "create") await assertSemesterOpen(db, action.semester);
-    else if (action.kind === "add") await assertCourseEditable(db, "course", action.courseId);
+    if (action.kind === "conflict") continue;
+    const semester = action.kind === "create" ? action.semester : (await db.select<{ semester: string }[]>("SELECT semester FROM courses WHERE id = $1", [action.courseId]))[0]?.semester;
+    if (semester === undefined) continue;
+    const incoming = incomingBySemester.get(semester) ?? [];
+    for (const group of action.campusGroups) {
+      if (group.moduleInfo) incoming.push({ courseId: action.kind === "add" ? action.courseId : null, key: group.key, periodDates: encodeModuleInfo(group.moduleInfo).periodDates });
+    }
+    incomingBySemester.set(semester, incoming);
+  }
+  for (const [semester, incoming] of incomingBySemester) {
+    if ((await semesterLocked(db, semester)) || (await semesterLocked(db, semester, incoming))) throw new Error(semesterLockedMessage(semester));
   }
   await createInternalBackup(db);
   const results: SyncResult[] = [];

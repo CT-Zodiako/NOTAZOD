@@ -91,8 +91,9 @@ const localDay = (offset) => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
 // Corte 3 closing dates whose grace period ended yesterday (locked) and ends today (last editable day).
-const LOCKED_END = localDay(-8);
-const LAST_OPEN_END = localDay(-7);
+// Computed at call time so a run crossing local midnight stays consistent with db.ts's own today.
+const lockedEnd = () => localDay(-8);
+const lastOpenEnd = () => localDay(-7);
 
 // Stores the Campus corte dates of one synced group of the course, as a sync does (period_dates JSON).
 function setCampusCorte3Closes(dbName, courseId, closes, key = "k-lock") {
@@ -136,7 +137,7 @@ async function seedLocked() {
   await db.assignStudentToGroup(periods[0].id, student.id, group.id);
   const session = await db.createAttendanceSession(course.id, { date: "2026-05-04", startTime: "08:00", hours: 2 }, { [student.id]: [1] });
   await db.correctAttendance(session.id, student.id, { action: "excuse", motive: "Cita médica" });
-  setCampusCorte3Closes(dbName, course.id, LOCKED_END);
+  setCampusCorte3Closes(dbName, course.id, lockedEnd());
   return { dbName, db, course, periods, student, other, items, group, session };
 }
 
@@ -187,7 +188,7 @@ test("S5: a sync plan touching a locked semester writes nothing even when an ear
   const seed = await seedLocked();
   const open = await seed.db.createCourse("Abierto", "2026-2");
   await seed.db.listPeriods(open.id);
-  setCampusCorte3Closes(seed.dbName, open.id, LAST_OPEN_END);
+  setCampusCorte3Closes(seed.dbName, open.id, lastOpenEnd());
   const before = snapshot(seed.dbName);
 
   const error = await rejectionOf(seed.db.applyCourseSync([
@@ -265,12 +266,12 @@ test("S2: isSemesterLocked reports locked only after the latest Campus corte 3 c
   // createCourse refuses a locked semester, so the sibling is created elsewhere and moved in.
   const sibling = await seed.db.createCourse("Redes", "2026-2");
   moveToSemester(seed.dbName, sibling.id, LOCKED);
-  setCampusCorte3Closes(seed.dbName, sibling.id, LOCKED_END);
+  setCampusCorte3Closes(seed.dbName, sibling.id, lockedEnd());
   assert.equal(await seed.db.isSemesterLocked(LOCKED), true);
   assert.equal(await seed.db.isSemesterLocked("2099-1"), false, "a semester without courses is not locked");
 
   // A sibling course whose grace period ends today keeps the whole semester open (closes + 7 inclusive).
-  setCampusCorte3Closes(seed.dbName, sibling.id, LAST_OPEN_END);
+  setCampusCorte3Closes(seed.dbName, sibling.id, lastOpenEnd());
   assert.equal(await seed.db.isSemesterLocked(LOCKED), false);
   await seed.db.setCourseColor(seed.course.id, "teal");
   assert.equal(withConnection(seed.dbName, (connection) => connection.prepare("SELECT color FROM courses WHERE id = ?").get(seed.course.id).color), "teal");
@@ -282,7 +283,7 @@ test("S2: isSemesterLocked reports locked only after the latest Campus corte 3 c
   assert.equal(await seed.db.isSemesterLocked(LOCKED), true);
 
   // A second synced group of the same course whose grace ends today: the latest closing among groups decides.
-  setCampusCorte3Closes(seed.dbName, seed.course.id, LAST_OPEN_END, "k-second");
+  setCampusCorte3Closes(seed.dbName, seed.course.id, lastOpenEnd(), "k-second");
   assert.equal(await seed.db.isSemesterLocked(LOCKED), false);
 });
 
@@ -291,7 +292,7 @@ test("S2: a course on the last day of its grace period (corte 3 end + 7) is stil
   const db = await openDb(dbName);
   const course = await db.createCourse("Hoy", "2026-2");
   const periods = await db.listPeriods(course.id);
-  setCampusCorte3Closes(dbName, course.id, LAST_OPEN_END);
+  setCampusCorte3Closes(dbName, course.id, lastOpenEnd());
 
   await db.updatePeriod({ ...periods[0], activityPercent: 30, examPercent: 70 });
 
@@ -310,6 +311,87 @@ test("S3: a locked semester stays locked; other semesters remain editable", asyn
   assert.equal(await seed.db.isSemesterLocked("2026-2"), false);
   assert.equal(await seed.db.isSemesterLocked(LOCKED), true);
   assert.equal((await rejectionOf(seed.db.setPeriodClosed(seed.periods[0].id, false)))?.message, MESSAGE);
+});
+
+const campusGroup = (key, closes) => ({ key, program: "Ingeniería", group: `Grupo ${key}`, schedule: "", room: "", moduleInfo: { periods: [{ period: 3, opens: null, closes }], components: [] } });
+const createAction = (semester, groups, toAdd = []) => ({ kind: "create", campusGroups: groups, groupKeys: groups.map((g) => g.key), courseName: "Curso del Campus", semester, toAdd, skipped: [], periodImports: [], periodSkips: [] });
+const addSyncAction = (course, groups, toAdd = []) => ({ kind: "add", campusGroups: groups, groupKeys: groups.map((g) => g.key), courseId: course.id, courseName: course.name, toAdd, skipped: [], notInCampus: [], periodImports: [], periodSkips: [] });
+
+// Runs a call that must be refused by the lock and checks it wrote nothing and took no backup.
+async function assertRejectedUnchanged(dbName, call, message = MESSAGE) {
+  const before = snapshot(dbName);
+  const backupsBefore = backups;
+  const error = await rejectionOf(call());
+  assert.equal(error?.message, message);
+  assert.deepEqual(snapshot(dbName), before);
+  assert.equal(backups, backupsBefore);
+}
+
+test("S5: a create sync whose own Campus corte 3 closed past the grace writes nothing", async () => {
+  const dbName = "sync-create-late.db";
+  const db = await openDb(dbName);
+  const open = await db.createCourse("Abierto", "2026-2");
+
+  await assertRejectedUnchanged(dbName, () => db.applyCourseSync([
+    addSyncAction(open, [], [studentDraft(open.id, 1)]),
+    createAction(LOCKED, [campusGroup("k1", lockedEnd())], [studentDraft("", 2)]),
+  ]));
+  assert.deepEqual((await db.listCourses()).map((course) => course.name), ["Abierto"]);
+});
+
+test("S5: an add sync whose own Campus corte 3 closed past the grace writes nothing", async () => {
+  const dbName = "sync-add-late.db";
+  const db = await openDb(dbName);
+  const course = await db.createCourse("Sin fechas", LOCKED);
+  await db.listPeriods(course.id);
+
+  // No stored dates yet: the incoming date alone would lock the semester.
+  await assertRejectedUnchanged(dbName, () => db.applyCourseSync([addSyncAction(course, [campusGroup("k1", lockedEnd())], [studentDraft(course.id, 1)])]));
+  // A stored open date that this sync replaces with a late one does not keep the semester open.
+  setCampusCorte3Closes(dbName, course.id, lastOpenEnd(), "k1");
+  await assertRejectedUnchanged(dbName, () => db.applyCourseSync([addSyncAction(course, [campusGroup("k1", lockedEnd())], [studentDraft(course.id, 1)])]));
+  assert.equal(await db.isSemesterLocked(LOCKED), false);
+});
+
+test("S3: a sync bringing a later corte 3 date cannot reopen a locked semester", async () => {
+  const seed = await seedLocked();
+  await assertRejectedUnchanged(seed.dbName, () => seed.db.applyCourseSync([createAction(LOCKED, [campusGroup("k9", "2099-12-01")])]));
+  await assertRejectedUnchanged(seed.dbName, () => seed.db.applyCourseSync([addSyncAction(seed.course, [campusGroup("k-lock", "2099-12-01")])]));
+});
+
+test("S5: a sibling course without Campus dates in a locked semester is locked too", async () => {
+  const seed = await seedLocked();
+  const sibling = await seed.db.createCourse("Sin Campus", "2026-2");
+  await seed.db.listPeriods(sibling.id);
+  moveToSemester(seed.dbName, sibling.id, LOCKED);
+
+  await assertRejectedUnchanged(seed.dbName, () => seed.db.createStudent(studentDraft(sibling.id, 5)));
+  await assertRejectedUnchanged(seed.dbName, () => seed.db.setCourseColor(sibling.id, "teal"));
+  await assertRejectedUnchanged(seed.dbName, () => seed.db.deleteCourse(sibling.id));
+});
+
+test("S2: garbage period_dates JSON does not lock", async () => {
+  const dbName = "garbage-dates.db";
+  const db = await openDb(dbName);
+  const course = await db.createCourse("Basura", LOCKED);
+  withConnection(dbName, (connection) => {
+    for (const [key, periodDates] of [["k1", "not json"], ["k2", "{\"period\":3}"], ["k3", `[{"period":3,"opens":null,"closes":"${lockedEnd()}x"}]`]]) {
+      connection.prepare("INSERT INTO campus_course_groups (course_id, campus_key, program, group_name, schedule, room) VALUES (?, ?, 'Ingeniería', ?, '', '')").run(course.id, key, key);
+      connection.prepare("INSERT INTO campus_group_module_info (course_id, campus_key, period_dates, module_components) VALUES (?, ?, ?, '[]')").run(course.id, key, periodDates);
+    }
+  });
+
+  assert.equal(await db.isSemesterLocked(LOCKED), false);
+  await db.setCourseColor(course.id, "pink");
+  assert.equal((await db.listCourses())[0].color, "pink");
+});
+
+test("S5: createGradeItem with an open course id but a locked semester's period is rejected", async () => {
+  const seed = await seedLocked();
+  const open = await seed.db.createCourse("Abierto", "2026-2");
+  await seed.db.listPeriods(open.id);
+
+  await assertRejectedUnchanged(seed.dbName, () => seed.db.createGradeItem(open.id, seed.periods[0].id, "Taller"));
 });
 
 test("restore is not a course mutation: exportBackup still works for a locked semester", async () => {
