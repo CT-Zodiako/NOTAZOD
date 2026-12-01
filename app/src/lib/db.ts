@@ -1023,9 +1023,8 @@ export async function applyCourseSync(plan: SyncAction[]): Promise<SyncResult[]>
   const results: SyncResult[] = [];
   // S5, L9: the plan's Campus dates are stored after every action ran, so a late corte 3 date cannot lock the
   // semester mid-plan: every guarded call below sees the pre-sync state, whatever the action order. When an
-  // action throws, the dates of the actions that completed are still stored; those of the failing one are not.
+  // action throws, no dates are stored: the semester stays open and a retry can finish the import (S3).
   const moduleInfoWrites: { courseId: string; key: string; info: ReturnType<typeof encodeModuleInfo> }[] = [];
-  try {
     for (const action of plan) {
       if (action.kind === "conflict") continue;
       const courseId = action.kind === "create" ? (await createCourse(action.courseName, action.semester)).id : action.courseId;
@@ -1050,12 +1049,10 @@ export async function applyCourseSync(plan: SyncAction[]): Promise<SyncResult[]>
       results.push(result);
       moduleInfoWrites.push(...actionModuleInfo);
     }
-  } finally {
     for (const { courseId, key, info } of moduleInfoWrites) {
       await db.execute(`INSERT INTO campus_group_module_info (course_id, campus_key, period_dates, module_components) VALUES ($1, $2, $3, $4)
         ON CONFLICT(course_id, campus_key) DO UPDATE SET period_dates = excluded.period_dates, module_components = excluded.module_components`,
         [courseId, key, info.periodDates, info.moduleComponents]);
     }
-  }
   return results;
 }

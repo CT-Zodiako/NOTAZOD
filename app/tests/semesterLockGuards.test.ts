@@ -432,7 +432,7 @@ test("S5: createGradeItem with an open course id but a locked semester's period 
   await assertRejectedUnchanged(seed.dbName, () => seed.db.createGradeItem(open.id, seed.periods[0].id, "Taller"));
 });
 
-test("S5, L9: when a later action throws, the completed actions keep their students and Campus dates; the failing one stores no dates", async () => {
+test("S3, S5, L9: when a later action throws, no Campus dates are stored, so a late date cannot lock a partly imported semester", async () => {
   const dbName = "sync-throws.db";
   const db = await openDb(dbName);
   const first = await db.createCourse("Curso A", "2026-2");
@@ -441,14 +441,14 @@ test("S5, L9: when a later action throws, the completed actions keep their stude
   const broken = { ...campusGroup("k-b2", "2099-12-01"), group: null };
 
   const error = await rejectionOf(db.applyCourseSync([
-    addSyncAction(first, [campusGroup("k-a", "2099-12-01")], [studentDraft(first.id, 1)]),
+    addSyncAction(first, [campusGroup("k-a", lockedEnd())], [studentDraft(first.id, 1)]),
     addSyncAction(second, [campusGroup("k-b1", "2099-12-01"), broken], [studentDraft(second.id, 2)]),
   ]));
 
   assert.match(error?.message ?? "", /NOT NULL constraint failed: campus_course_groups\.group_name/);
   assert.deepEqual((await db.listCourses()).map(({ name, students }) => ({ name, students })), [{ name: "Curso A", students: 1 }, { name: "Curso B", students: 0 }]);
-  assert.deepEqual((await db.listCampusModuleInfo()).map(({ courseId, key, periods }) => ({ courseId, key, periods })), [{ courseId: first.id, key: "k-a", periods: [{ period: 3, opens: null, closes: "2099-12-01" }] }]);
-  assert.deepEqual(withConnection(dbName, (connection) => connection.prepare("SELECT campus_key AS key FROM campus_group_module_info ORDER BY campus_key").all().map((row) => row.key)), ["k-a"]);
+  assert.deepEqual(withConnection(dbName, (connection) => connection.prepare("SELECT campus_key FROM campus_group_module_info").all()), []);
+  assert.equal(await db.isSemesterLocked("2026-2"), false);
 });
 
 test("restore is not a course mutation: exportBackup still works for a locked semester", async () => {
