@@ -35,6 +35,7 @@ import { assignStudentToGroup, AttendanceHistoryEntry, AttendanceMark, Attendanc
 import { CampusReport, CheckGroup, openCampusWindow, readCampusCourses, runCampusCheck, runCampusUpload } from "./lib/campus";
 import { currentSemester, planCourseSync, SyncAction } from "./lib/campusSync";
 import { courseModuleSummary, homePeriodStrip, localIsoDate, PeriodState } from "./lib/moduleInfo";
+import { semesterOptions } from "./lib/semesters";
 import { hasErrors, StudentDraft, StudentValidation, validateStudent } from "./lib/validation";
 import { campusStateFor, COURSE_COLOR_SWATCHES, courseColorStyle, countByFilter, hasPendingGrade, heatTint, isAtRisk, matchesFilter, STUDENT_FILTER, StudentFilter, StudentStatus } from "./lib/studentList";
 import { ExportKind, gradeTemplateFile, periodImageFileName, saveExportAndConfirm, saveToDownloads, singleFlight } from "./lib/exportFile";
@@ -202,6 +203,8 @@ function App() {
   const [campusCheckResult, setCampusCheckResult] = useState<CheckGroup[] | null>(null);
   // Clock for the home agenda ("Hoy, …", Próxima clase); ticks only while the home screen is shown.
   const [now, setNow] = useState(() => new Date());
+  // Semester shown on the home screen and in the sidebar (S1); one switcher changes both.
+  const [selectedSemester, setSelectedSemester] = useState(() => currentSemester());
 
   useEffect(() => {
     if (selectedCourse) return;
@@ -621,8 +624,10 @@ function App() {
   const studentStatuses = new Map(filteredStudents.map((studentItem) => [studentItem.id, statusFor(studentItem)]));
   const filterCounts = countByFilter([...studentStatuses.values()]);
   const visibleStudents = filteredStudents.filter((studentItem) => matchesFilter(studentFilter, studentStatuses.get(studentItem.id)!));
-  const sidebarSemester = currentSemester();
-  const sidebarCourses = courses.filter((course) => course.semester === sidebarSemester || course.id === selectedCourse?.id);
+  const sidebarCourses = courses.filter((course) => course.semester === selectedSemester || course.id === selectedCourse?.id);
+  const semesterSelect = (
+    <Select size="xs" w={110} aria-label="Semestre" allowDeselect={false} value={selectedSemester} data={semesterOptions(courses.map((course) => course.semester), currentSemester(now))} onChange={(value) => { if (value) setSelectedSemester(value); }} />
+  );
   const courseSubtitle = selectedCourse ? [...(selectedCourse.campusGroups ?? []).map((group) => [group.group, group.room].filter(Boolean).join(" · ")), `Actividades ${activePeriod?.activityPercent ?? 40}% · ${examLabel} ${activePeriod?.examPercent ?? 60}%`].filter(Boolean).join(" · ") : "";
 
   function gradeFor(studentId: string, itemId: string) {
@@ -1076,11 +1081,10 @@ function App() {
     );
   }
 
-  // Home agenda (S2-S5): current-semester courses feed the banner, the week and the main list.
-  const homeSemester = currentSemester(now);
+  // Home agenda (S2-S5): the selected semester's courses feed the banner, the week and the main list.
+  const homeSemester = selectedSemester;
   const homeCourses = courses.filter((course) => course.semester === homeSemester);
   const homeWeek = buildWeek(homeCourses);
-  const otherSemesters = [...new Set(courses.map((course) => course.semester))].filter((semesterName) => semesterName !== homeSemester).sort().reverse();
   const homePeriods = homePeriodStrip(moduleInfo, homeCourses.map((course) => course.id), localIsoDate(now));
   const studentCountLabel = (count: number) => `${count} ${count === 1 ? "estudiante" : "estudiantes"}`;
   const renderHomeCourses = (list: Course[]) => (
@@ -1123,7 +1127,7 @@ function App() {
           <div className="theme-row">{themeSwitch}</div>
           <button type="button" className="sidebar-back" onClick={() => { setSelectedCourse(null); setGroups([]); setMemberships([]); setViewMode("list"); }}>← Volver a cursos</button>
           <div>
-            <p className="sidebar-label">Cursos {sidebarSemester}</p>
+            <div className="sidebar-semester"><p className="sidebar-label">Cursos</p>{semesterSelect}</div>
             <nav className="sidebar-courses" aria-label="Cursos">
               {sidebarCourses.map((course) => (
                 <div key={course.id} className="sidebar-course-row" data-selected={course.id === selectedCourse.id || undefined} style={courseColorStyle(course.color) as CSSProperties}>
@@ -1209,6 +1213,7 @@ function App() {
               <div className="home-title">
                 <Title order={1}>Hoy, {weekdayName(now.getDay())}</Title>
                 <Group gap="xs">
+                  {semesterSelect}
                   <Button variant="default" leftSection={<Icon name="sync" />} onClick={openCourseSync}>Sincronizar cursos</Button>
                   <Button leftSection={<Icon name="plus" />} onClick={() => setCourseModal(true)}>Crear curso</Button>
                 </Group>
@@ -1288,19 +1293,6 @@ function App() {
                       <h2 className="home-heading">Todos los cursos · {homeSemester}</h2>
                       {homeCourses.length ? renderHomeCourses(homeCourses) : <Text c="dimmed" size="sm">No hay cursos del semestre {homeSemester}.</Text>}
                     </section>
-                    {otherSemesters.length ? (
-                      <section aria-label="Otros semestres">
-                        <h2 className="home-heading">Otros semestres</h2>
-                        <Stack gap="sm">
-                          {otherSemesters.map((semesterName) => (
-                            <div key={semesterName}>
-                              <p className="home-subheading">{semesterName}</p>
-                              {renderHomeCourses(courses.filter((course) => course.semester === semesterName))}
-                            </div>
-                          ))}
-                        </Stack>
-                      </section>
-                    ) : null}
                   </>
                 );
               })()
