@@ -27,3 +27,12 @@ test("S4: any other error is not a lock rejection", () => {
   assert.equal(semesterLockError(undefined), null);
   assert.equal(semesterLockError(null), null);
 });
+
+test("S4: any non-empty semester's exact lock message is a lock rejection; near misses are not", () => {
+  for (const semester of ["2026-2", "2025-1", "X"]) {
+    const message = semesterLockedMessage(semester);
+    assert.equal(semesterLockError(new Error(message)), message);
+    assert.equal(semesterLockError(new Error(`${message} `)), null, "trailing space");
+    assert.equal(semesterLockError({ message }), null, "plain object, not an Error");
+  }
+});

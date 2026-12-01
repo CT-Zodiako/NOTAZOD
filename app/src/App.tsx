@@ -42,6 +42,7 @@ import { ExportKind, gradeTemplateFile, periodImageFileName, saveExportAndConfir
 import { buildWeek, dayLabel, formatTime, nextClass, nextClassLabel, weekdayName } from "./lib/schedule";
 import { absenceLabel, AttendanceState, hourRangeLabel, lateArrivalStates, toggleCorrectionHour, courseTotalLabel, defaultSessionTiming, describeHistoryEntry, formatSessionDate, isValidSessionHours, MAX_SESSION_HOURS, MIN_SESSION_HOURS, resizeStates, rollCallDefaults, rollCallSummary, sessionLabel, stateCounts, toggleHour, toggleStudent } from "./lib/attendance";
 import { SEMESTER_CLOSED_LABEL, semesterLockError, semestersToCheck } from "./lib/semesterLockView";
+import { semesterLockedMessage } from "./lib/semesterLock";
 
 const studentFilterOptions: { key: StudentFilter; label: string; description: string }[] = [
   { key: STUDENT_FILTER.ALL, label: "Todos", description: "Todos los estudiantes del corte" },
@@ -215,6 +216,13 @@ function App() {
   // S6: lock state (isSemesterLocked) of the semesters the UI shows; bumping lockReload re-reads it.
   const [lockedSemesters, setLockedSemesters] = useState<Record<string, boolean>>({});
   const [lockReload, setLockReload] = useState(0);
+  // Local day for the lock re-read; unlike the home clock it also ticks in course view (same string = no re-render).
+  const [lockToday, setLockToday] = useState(() => localIsoDate(new Date()));
+
+  useEffect(() => {
+    const timer = setInterval(() => setLockToday(localIsoDate(new Date())), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (selectedCourse) return;
@@ -227,7 +235,6 @@ function App() {
   // syncs (courses and module info reload), a new day and a lock rejection (lockReload).
   const lockSemesters = semestersToCheck([selectedSemester, selectedCourse?.semester, currentSemester(now)]);
   const lockSemestersKey = lockSemesters.join("\n");
-  const lockToday = localIsoDate(now);
   useEffect(() => {
     let current = true;
     void Promise.allSettled(lockSemesters.map((semester) => isSemesterLocked(semester))).then((results) => {
@@ -828,14 +835,26 @@ function App() {
     } catch (cause) { setSyncError(lockRejection(cause) ?? (cause instanceof Error ? cause.message : String(cause))); setSyncState("error"); }
   }
 
-  function openCampusUpload() {
+  // S4 ("ya no poder subir"): the data layer does not guard Campus uploads, so the upload path re-reads the lock
+  // itself and refuses with the lock message in the Campus error area.
+  async function campusUploadLocked(semester: string) {
+    if (!(await isSemesterLocked(semester))) return false;
+    setCampusError(semesterLockedMessage(semester)); setCampusState("error"); setLockReload((value) => value + 1);
+    return true;
+  }
+
+  async function openCampusUpload() {
+    if (!selectedCourse) return;
     setCampusReport(null); setCampusError(""); setCampusState("idle"); setCampusModal(true);
+    // A failed read leaves the modal idle; runCampus reads the lock again and reports its error.
+    await campusUploadLocked(selectedCourse.semester).catch(() => false);
   }
 
   async function runCampus(save: boolean) {
     if (!selectedCourse) return;
     setCampusError(""); setCampusStatus(""); setCampusState(save ? "saving" : "checking");
     try {
+      if (await campusUploadLocked(selectedCourse.semester)) return;
       const report = await runCampusUpload(selectedCourse.id, save, setCampusStatus);
       setCampusReport(report);
       setCampusState(save ? "done" : "preview");
