@@ -2,6 +2,8 @@ import Database from "@tauri-apps/plugin-sql";
 import { invoke } from "@tauri-apps/api/core";
 import type { CampusGroupMetadata, ExistingCourse, SyncAction } from "./campusSync";
 import { decodeModuleInfo, encodeModuleInfo, type CampusModuleComponent, type CampusPeriodDates } from "./campusModuleInfo.ts";
+import { isSemesterLockedOn, semesterLockedMessage } from "./semesterLock.ts";
+import { localIsoDate } from "./moduleInfo.ts";
 import { applyCorrection, isAttendanceState, isValidSessionHours, isValidStartTime, parseSessionDate, type AttendanceAction, type AttendanceCorrection, type AttendanceState } from "./attendance.ts";
 
 // Palette keys a course color may take (S11, S13), in palette order; App maps each one to a design token.
@@ -337,8 +339,54 @@ export async function listCourses(): Promise<Course[]> {
   }));
 }
 
+// S2, S3: a semester's lock, from the Campus corte 3 closing date of every synced group of its courses (the
+// dates the home screen shows, same rows as listCampusModuleInfo) and the local today. periods.end is an
+// internal default and is not used (L8). Read only.
+async function semesterLocked(db: Database, semester: string) {
+  const rows = await db.select<{ periodDates: string | null }[]>(`
+    SELECT m.period_dates AS periodDates
+    FROM campus_group_module_info m
+    JOIN campus_course_groups g ON g.course_id = m.course_id AND g.campus_key = m.campus_key
+    JOIN courses c ON c.id = m.course_id
+    WHERE c.semester = $1
+  `, [semester]);
+  const closes = rows.flatMap((row) => decodeModuleInfo(row.periodDates, null).periods.filter((period) => period.period === 3).map((period) => period.closes));
+  return isSemesterLockedOn(closes, localIsoDate(new Date()));
+}
+
+export async function isSemesterLocked(semester: string): Promise<boolean> {
+  return semesterLocked(await getDatabase(), semester);
+}
+
+async function assertSemesterOpen(db: Database, semester: string) {
+  if (await semesterLocked(db, semester)) throw new Error(semesterLockedMessage(semester));
+}
+
+// The course a row belongs to, by the id of that row. An unknown id resolves to no course, so the
+// caller's own "not found" handling still applies.
+const COURSE_OF = {
+  course: "$1",
+  period: "SELECT course_id FROM periods WHERE id = $1",
+  item: "SELECT course_id FROM grade_items WHERE id = $1",
+  group: "SELECT p.course_id FROM groups g JOIN periods p ON p.id = g.period_id WHERE g.id = $1",
+  session: "SELECT course_id FROM attendance_sessions WHERE id = $1",
+} as const;
+
+// S5: the semester of the row's course when that semester is locked, otherwise null.
+async function lockedSemesterOf(db: Database, of: keyof typeof COURSE_OF, id: string): Promise<string | null> {
+  const rows = await db.select<{ semester: string }[]>(`SELECT semester FROM courses WHERE id = (${COURSE_OF[of]})`, [id]);
+  return rows[0] && (await semesterLocked(db, rows[0].semester)) ? rows[0].semester : null;
+}
+
+// S5: every mutation of a course's data calls this before its first write (and before any backup).
+async function assertCourseEditable(db: Database, of: keyof typeof COURSE_OF, id: string) {
+  const semester = await lockedSemesterOf(db, of, id);
+  if (semester !== null) throw new Error(semesterLockedMessage(semester));
+}
+
 export async function createCourse(name: string, semester: string): Promise<Course> {
   const db = await getDatabase();
+  await assertSemesterOpen(db, semester);
   const id = crypto.randomUUID();
   await db.execute("INSERT INTO courses (id, name, semester) VALUES ($1, $2, $3)", [id, name, semester]);
   return { id, name, semester, students: 0, color: DEFAULT_COURSE_COLOR };
@@ -348,6 +396,7 @@ export async function createCourse(name: string, semester: string): Promise<Cour
 export async function setCourseColor(courseId: string, color: string) {
   if (!isCourseColor(color)) throw new Error(`Invalid course color: ${color}`);
   const db = await getDatabase();
+  await assertCourseEditable(db, "course", courseId);
   const result = await db.execute("UPDATE courses SET color = $1 WHERE id = $2", [color, courseId]);
   if (result.rowsAffected !== 1) throw new Error("Course not found");
 }
@@ -412,6 +461,7 @@ async function assertCascades(db: Database, keys: string[], target: string) {
 
 export async function deleteCourse(courseId: string) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "course", courseId);
   await assertCascades(db, COURSE_CASCADE_KEYS, "course");
   await createInternalBackup(db);
   const result = await db.execute("DELETE FROM courses WHERE id = $1", [courseId]);
@@ -430,6 +480,7 @@ export async function listStudents(courseId: string): Promise<Student[]> {
 
 export async function createStudent(student: Omit<Student, "id">): Promise<Student> {
   const db = await getDatabase();
+  await assertCourseEditable(db, "course", student.courseId);
   const id = crypto.randomUUID();
   const order = await db.select<{ sortOrder: number }[]>("SELECT COALESCE(MAX(sort_order), 0) + 1 AS sortOrder FROM students WHERE course_id = $1", [student.courseId]);
   const sortOrder = order[0]?.sortOrder ?? 1;
@@ -462,6 +513,7 @@ export async function listPeriods(courseId: string): Promise<Period[]> {
 
 export async function updatePeriod(period: Period) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "period", period.id);
   const current = await db.select<{ closed: number }[]>("SELECT closed FROM periods WHERE id = $1", [period.id]);
   if (current[0]?.closed) throw new Error("Period is closed");
   await db.execute("UPDATE periods SET activity_percent = $1, exam_percent = $2 WHERE id = $3 AND closed = 0", [period.activityPercent, period.examPercent, period.id]);
@@ -469,11 +521,13 @@ export async function updatePeriod(period: Period) {
 
 export async function setPeriodClosed(periodId: string, closed: boolean) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "period", periodId);
   await db.execute("UPDATE periods SET closed = $1 WHERE id = $2", [closed ? 1 : 0, periodId]);
 }
 
 export async function renameGradeItem(itemId: string, name: string) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "item", itemId);
   const period = await db.select<{ closed: number }[]>("SELECT p.closed FROM periods p JOIN grade_items i ON i.period_id = p.id WHERE i.id = $1", [itemId]);
   if (period[0]?.closed) throw new Error("Period is closed");
   await db.execute("UPDATE grade_items SET name = $1 WHERE id = $2", [name, itemId]);
@@ -491,6 +545,7 @@ async function assertGradeItemDeletable(db: Database, itemId: string) {
 // period can be closed between the checks and the delete.
 export async function deleteGradeItem(itemId: string) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "item", itemId);
   await assertGradeItemDeletable(db, itemId);
   await assertCascades(db, GRADE_ITEM_CASCADE_KEYS, "activity");
   await createInternalBackup(db);
@@ -505,6 +560,7 @@ export async function deleteGradeItem(itemId: string) {
 
 export async function createGradeItem(courseId: string, periodId: string, name: string, isExam = 0): Promise<GradeItem> {
   const db = await getDatabase();
+  await assertCourseEditable(db, "course", courseId);
   const period = await db.select<{ closed: number }[]>("SELECT closed FROM periods WHERE id = $1", [periodId]);
   if (period[0]?.closed) throw new Error("Period is closed");
   const id = crypto.randomUUID();
@@ -520,7 +576,8 @@ export async function listGradeItems(courseId: string, periodId?: string): Promi
   const selectedPeriod = periodId ?? periods[0].id;
   await db.execute("UPDATE grade_items SET period_id = $1 WHERE course_id = $2 AND period_id IS NULL", [periods[0].id, courseId]);
   const items = await db.select<GradeItem[]>("SELECT id, course_id AS courseId, period_id AS periodId, name, is_exam AS isExam, sort_order AS sortOrder FROM grade_items WHERE course_id = $1 AND period_id = $2 ORDER BY is_exam, sort_order, name", [courseId, selectedPeriod]);
-  if (items.length) return items;
+  // A locked semester reads as stored: an empty corte gets no default activities (S5).
+  if (items.length || (await lockedSemesterOf(db, "course", courseId)) !== null) return items;
   const activity = { id: crypto.randomUUID(), courseId, periodId: selectedPeriod, name: "Actividad 1", isExam: 0, sortOrder: 1 };
   const exam = { id: crypto.randomUUID(), courseId, periodId: selectedPeriod, name: "Parcial", isExam: 1, sortOrder: 2 };
   await db.execute("INSERT INTO grade_items (id, course_id, period_id, name, is_exam, sort_order) VALUES ($1, $2, $3, $4, $5, $6), ($7, $8, $9, $10, $11, $12)", [activity.id, courseId, selectedPeriod, activity.name, activity.isExam, activity.sortOrder, exam.id, courseId, selectedPeriod, exam.name, exam.isExam, exam.sortOrder]);
@@ -563,6 +620,7 @@ async function recordGradeHistory(
 
 export async function saveGrade(grade: Grade) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "item", grade.itemId);
   const period = await db.select<{ closed: number }[]>("SELECT p.closed FROM periods p JOIN grade_items i ON i.period_id = p.id WHERE i.id = $1", [grade.itemId]);
   if (period[0]?.closed) throw new Error("Period is closed");
   const previous = await fetchGradeState(db, grade.studentId, grade.itemId);
@@ -573,6 +631,7 @@ export async function saveGrade(grade: Grade) {
 
 export async function deleteGrade(studentId: string, itemId: string) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "item", itemId);
   const period = await db.select<{ closed: number }[]>("SELECT p.closed FROM periods p JOIN grade_items i ON i.period_id = p.id WHERE i.id = $1", [itemId]);
   if (period[0]?.closed) throw new Error("Period is closed");
   const previous = await fetchGradeState(db, studentId, itemId);
@@ -596,6 +655,7 @@ export async function listGradeHistory(studentId: string, itemId: string): Promi
 
 export async function undoLastGrade(studentId: string, itemId: string): Promise<Grade | null> {
   const db = await getDatabase();
+  await assertCourseEditable(db, "item", itemId);
   const period = await db.select<{ closed: number }[]>("SELECT p.closed FROM periods p JOIN grade_items i ON i.period_id = p.id WHERE i.id = $1", [itemId]);
   if (period[0]?.closed) throw new Error("Period is closed");
   const rows = await db.select<GradeHistoryEntry[]>(
@@ -647,6 +707,7 @@ export async function listGroupMemberships(periodId: string): Promise<GroupMembe
 
 export async function createGroup(periodId: string, name: string): Promise<Group> {
   const db = await getDatabase();
+  await assertCourseEditable(db, "period", periodId);
   await assertPeriodOpen(db, periodId);
   const id = crypto.randomUUID();
   const current = await db.select<{ sortOrder: number }[]>("SELECT COALESCE(MAX(sort_order), 0) AS sortOrder FROM groups WHERE period_id = $1", [periodId]);
@@ -657,6 +718,7 @@ export async function createGroup(periodId: string, name: string): Promise<Group
 
 export async function renameGroup(groupId: string, name: string) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "group", groupId);
   const group = await db.select<{ periodId: string }[]>("SELECT period_id AS periodId FROM groups WHERE id = $1", [groupId]);
   if (!group[0]) throw new Error("Group not found");
   await assertPeriodOpen(db, group[0].periodId);
@@ -665,6 +727,7 @@ export async function renameGroup(groupId: string, name: string) {
 
 export async function deleteGroup(groupId: string) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "group", groupId);
   const group = await db.select<{ periodId: string }[]>("SELECT period_id AS periodId FROM groups WHERE id = $1", [groupId]);
   if (!group[0]) throw new Error("Group not found");
   await assertPeriodOpen(db, group[0].periodId);
@@ -681,6 +744,7 @@ export async function deleteGroup(groupId: string) {
 
 export async function assignStudentToGroup(periodId: string, studentId: string, groupId: string | null) {
   const db = await getDatabase();
+  await assertCourseEditable(db, "period", periodId);
   await assertPeriodOpen(db, periodId);
   const period = await db.select<{ courseId: string }[]>("SELECT course_id AS courseId FROM periods WHERE id = $1", [periodId]);
   const student = await db.select<{ id: string }[]>("SELECT id FROM students WHERE id = $1 AND course_id = $2", [studentId, period[0]?.courseId]);
@@ -698,6 +762,7 @@ export async function assignStudentToGroup(periodId: string, studentId: string, 
 export async function copyGroupsFromPeriod(sourcePeriodId: string, destinationPeriodId: string): Promise<{ groups: Group[]; memberships: GroupMembership[] }> {
   if (sourcePeriodId === destinationPeriodId) throw new Error("Source and destination cutoffs must be different");
   const db = await getDatabase();
+  await assertCourseEditable(db, "period", destinationPeriodId);
   const periods = await db.select<{ id: string; courseId: string }[]>(
     "SELECT id, course_id AS courseId FROM periods WHERE id IN ($1, $2)",
     [sourcePeriodId, destinationPeriodId]
@@ -760,6 +825,7 @@ export async function copyGroupsFromPeriod(sourcePeriodId: string, destinationPe
 
 export async function saveGroupGrade(groupId: string, itemId: string, value: number, pending: number): Promise<Grade[]> {
   const db = await getDatabase();
+  await assertCourseEditable(db, "group", groupId);
   const group = await db.select<{ periodId: string; closed: number }[]>(
     "SELECT g.period_id AS periodId, p.closed AS closed FROM groups g JOIN periods p ON p.id = g.period_id WHERE g.id = $1",
     [groupId]
@@ -805,6 +871,7 @@ export async function createAttendanceSession(courseId: string, timing: { date: 
   const db = await getDatabase();
   const course = await db.select<{ id: string }[]>("SELECT id FROM courses WHERE id = $1", [courseId]);
   if (!course[0]) throw new Error("Course not found");
+  await assertCourseEditable(db, "course", courseId);
   if (!isValidSessionHours(timing.hours)) throw new Error("Class hours must be a whole number from 1 to 6");
   if (typeof timing.date !== "string" || !parseSessionDate(timing.date)) throw new Error(`Invalid attendance date: ${timing.date}`);
   if (typeof timing.startTime !== "string" || !isValidStartTime(timing.startTime)) throw new Error(`Invalid attendance start time: ${timing.startTime}`);
@@ -853,6 +920,7 @@ export async function courseAttendanceTotals(courseId: string): Promise<Attendan
 export async function correctAttendance(sessionId: string, studentId: string, correction: AttendanceCorrection): Promise<AttendanceState[]> {
   const db = await getDatabase();
   if (!(await fetchAttendanceSession(db, sessionId))) throw new Error("Attendance session not found");
+  await assertCourseEditable(db, "session", sessionId);
   const marks = await db.select<{ state: string }[]>("SELECT state FROM attendance_marks WHERE session_id = $1 AND student_id = $2 ORDER BY hour", [sessionId, studentId]);
   if (!marks.length) throw new Error("Student has no attendance in this session");
   const before = marks.map((mark) => mark.state);
@@ -944,6 +1012,11 @@ async function importCampusPeriod(courseId: string, periodNumber: number, grades
 // An internal backup is taken first. A failing student is reported and the rest continue.
 export async function applyCourseSync(plan: SyncAction[]): Promise<SyncResult[]> {
   const db = await getDatabase();
+  // S5: the whole plan is refused before the backup or any write when one action targets a locked semester.
+  for (const action of plan) {
+    if (action.kind === "create") await assertSemesterOpen(db, action.semester);
+    else if (action.kind === "add") await assertCourseEditable(db, "course", action.courseId);
+  }
   await createInternalBackup(db);
   const results: SyncResult[] = [];
   for (const action of plan) {

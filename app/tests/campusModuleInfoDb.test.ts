@@ -86,10 +86,11 @@ function createPreviousDatabase(dbName) {
   `));
 }
 
+// Corte 3 closes far in the future: a past corte 3 closing would lock semester 2026-2 and reject these syncs.
 const DATES = [
   { period: 1, opens: "2026-09-12", closes: "2026-09-27" },
   { period: 2, opens: "2026-10-24", closes: "2026-11-08" },
-  { period: 3, opens: "2026-11-16", closes: "2026-12-01" },
+  { period: 3, opens: "2026-11-16", closes: "2099-12-01" },
 ];
 const COMPONENT = { module: "LABORATORIO DE PROGRAMACIÓN", habilitable: false, credits: 2, absenceLimit: 7, percents: [{ period: 1, percent: 30 }, { period: 2, percent: 35 }, { period: 3, percent: 35 }], plan: "INGENIERIA_2023" };
 const INFO = { periods: DATES, components: [COMPONENT] };
