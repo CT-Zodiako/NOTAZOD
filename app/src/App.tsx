@@ -30,6 +30,7 @@ import {
   Title,
   Tooltip,
   useMantineColorScheme,
+  VisuallyHidden,
 } from "@mantine/core";
 import { assignStudentToGroup, AttendanceHistoryEntry, AttendanceMark, AttendanceSession, AttendanceTotal, copyGroupsFromPeriod, correctAttendance, courseAttendanceTotals, Course, createAttendanceSession, listAttendanceHistory, listAttendanceMarks, listAttendanceSessions, COURSE_COLORS, CourseColor, setCourseColor, createCourse, createGradeItem, createGroup, createStudent, deleteCourse, deleteGrade, applyCourseSync, deleteGradeItem, deleteGroup, exportBackup, loadSyncCourses, SyncResult, Grade, GradeHistoryEntry, GradeItem, Group as StudentGroup, GroupMembership, initDatabase, listCampusModuleInfo, CampusGroupModuleInfo, listCourses, listGradeHistory, listGradeItems, listGrades, listGroupMemberships, listGroups, listPeriods, listStudents, Period, renameGradeItem, renameGroup, saveGrade, saveGroupGrade, setPeriodClosed, stageRestore, Student, undoLastGrade, updatePeriod, isSemesterLocked } from "./lib/db";
 import { CampusReport, CheckGroup, openCampusWindow, readCampusCourses, runCampusCheck, runCampusUpload } from "./lib/campus";
@@ -40,7 +41,7 @@ import { hasErrors, StudentDraft, StudentValidation, validateStudent } from "./l
 import { campusStateFor, COURSE_COLOR_SWATCHES, courseColorStyle, countByFilter, hasPendingGrade, heatTint, isAtRisk, matchesFilter, STUDENT_FILTER, StudentFilter, StudentStatus } from "./lib/studentList";
 import { ExportKind, gradeTemplateFile, periodImageFileName, saveExportAndConfirm, saveToDownloads, singleFlight } from "./lib/exportFile";
 import { buildWeek, dayLabel, formatTime, nextClass, nextClassLabel, weekdayName } from "./lib/schedule";
-import { absenceLabel, AttendanceState, hourRangeLabel, lateArrivalStates, toggleCorrectionHour, courseTotalLabel, defaultSessionTiming, describeHistoryEntry, formatSessionDate, isValidSessionHours, MAX_SESSION_HOURS, MIN_SESSION_HOURS, resizeStates, rollCallDefaults, rollCallSummary, sessionLabel, stateCounts, toggleHour, toggleStudent } from "./lib/attendance";
+import { AttendanceState, choiceStates, DEFAULT_SESSION_HOURS, describeRollCallMark, hourRangeLabel, hourStartLabel, nextToCall, RollCallChoice, RollCallMarks, rollCallKeyAction, rollCallPendingLabel, rollCallRows, rollCallTimingLabel, toggleCorrectionHour, courseTotalLabel, defaultSessionTiming, describeHistoryEntry, formatSessionDate, isValidSessionHours, MAX_SESSION_HOURS, MIN_SESSION_HOURS, resizeStates, rollCallDefaults, rollCallSummary, sessionLabel, stateCounts, toggleHour } from "./lib/attendance";
 import { SEMESTER_CLOSED_LABEL, semesterLockError, semestersToCheck } from "./lib/semesterLockView";
 import { semesterLockedMessage } from "./lib/semesterLock";
 
@@ -65,6 +66,8 @@ const ICON_PATHS = {
   moon: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z",
   dots: "M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
   chevronRight: "m9 18 6-6-6-6",
+  chevronLeft: "m15 18-6-6 6-6",
+  close: "M18 6 6 18M6 6l12 12",
   rollCall: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M10 3h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M9 14l2 2 4-4",
   calendar: "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M16 2v4M8 2v4M3 10h18",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l4 2",
@@ -1707,7 +1710,8 @@ function App() {
         </Stack>
       </Modal>
       <Modal opened={gradeModal} onClose={() => setGradeModal(false)} title={gradeItem ? `Calificar · ${gradeItem.name}` : "Calificar"} centered size="560px" onKeyDown={(event) => { const key = event.key.toLowerCase(); if (key === "enter") { event.preventDefault(); if (event.ctrlKey) { void clearGrade(event.shiftKey ? -1 : 1); } else { void commitGrade(event.shiftKey ? -1 : 1); } return; } if (key === "escape") { event.preventDefault(); setGradeModal(false); return; } if (key === "l") { event.preventDefault(); void commitGrade(1); return; } if (key === "h") { event.preventDefault(); void commitGrade(-1); return; } if (key === "z" && event.ctrlKey) { event.preventDefault(); void undoGrade(); return; } }}><Stack><Text c="dimmed">{(() => { const indexes = gradeItem ? gradeableStudentIndexes(gradeItem.id) : []; const position = indexes.indexOf(gradeIndex); return position >= 0 ? `Por calificar ${position + 1} de ${indexes.length}` : "Editando estudiante"; })()}</Text><Title order={3}>{students[gradeIndex]?.fullName}</Title><Text size="sm" c="dimmed">Código {students[gradeIndex]?.code}</Text><TextInput ref={gradeInputRef} label="Nota (0,0 a 5,0)" value={gradeValue} error={gradeError} autoFocus inputMode="decimal" onChange={(event) => { setGradeValue(event.currentTarget.value); setGradeError(""); }} /><Group justify="space-between" wrap="nowrap"><Button variant="default" onClick={() => void commitGrade(-1)} disabled={gradeIndex === 0}>Anterior <span className="shortcut">Shift+Enter · H</span></Button><Button variant="light" color="gray" onClick={() => void clearGrade(1)}>Quitar nota <span className="shortcut">Ctrl+Enter</span></Button><Button onClick={() => void commitGrade(1)}>Siguiente <span className="shortcut">Enter · L</span></Button></Group><Group justify="space-between"><Button variant="subtle" onClick={openGradeHistory} disabled={!gradeHistory.length}>Historial</Button><Button variant="subtle" color="orange" onClick={() => void undoGrade()} disabled={periodReadOnly || !gradeHistory.some((entry) => !entry.undone)}>Deshacer <span className="shortcut">Ctrl+Z</span></Button></Group></Stack></Modal>
-      <Modal opened={rollCallModal} onClose={() => setRollCallModal(false)} title="Tomar asistencia" centered size="560px">
+      {/* S9: only Cancelar leaves the roll call, so leaving always asks before discarding what was marked. */}
+      <Modal opened={rollCallModal} onClose={() => setRollCallModal(false)} title="Tomar asistencia" centered size="var(--layout-homeMaxWidth)" withCloseButton={false} closeOnEscape={false} closeOnClickOutside={false}>
         {selectedCourse ? (
           <RollCallForm
             courseId={selectedCourse.id}
@@ -1762,7 +1766,8 @@ function HourMarks({ states }: { states: AttendanceState[] }) {
   );
 }
 
-// S1, S2: everyone starts present; the name toggles every hour, an hour button toggles that hour.
+// S9 (design/tomar-asistencia/03-uno-por-uno-sin-revision.html): one big card per student (Vino, No vino, Llegó tarde,
+// Otra combinación) and a live list instead of a review step. S1, S2: everyone starts present, anyone not called is saved present.
 function RollCallForm({ courseId, schedules, students, onLockError, onCancel, onSaved }: { courseId: string; schedules: string[]; students: Student[]; onLockError: (cause: unknown) => string | null; onCancel: () => void; onSaved: (session: AttendanceSession) => void }) {
   const [defaults] = useState(() => rollCallDefaults(schedules, new Date()));
   const [date, setDate] = useState(defaults.date);
@@ -1770,17 +1775,48 @@ function RollCallForm({ courseId, schedules, students, onLockError, onCancel, on
   const [hours, setHours] = useState(defaults.hours);
   // Until the teacher edits the start or the hours, they follow the Campus schedule of the chosen date.
   const [timingEdited, setTimingEdited] = useState(false);
-  const [states, setStates] = useState<Record<string, AttendanceState[]>>(() => Object.fromEntries(students.map((student) => [student.id, resizeStates([], defaults.hours)])));
+  const [editingTiming, setEditingTiming] = useState(false);
+  // Only students already called have states; the others count and are saved as present.
+  const [called, setCalled] = useState<Record<string, AttendanceState[]>>({});
+  const [step, setStep] = useState(0);
+  const [last, setLast] = useState<number | null>(null);
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const [focusCard, setFocusCard] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const rows = students.map((student) => states[student.id] ?? resizeStates([], hours));
+  const yesRef = useRef<HTMLButtonElement>(null);
+  const doneRef = useRef<HTMLHeadingElement>(null);
+  const rosterRef = useRef<HTMLOListElement>(null);
+  const marks: RollCallMarks = students.map((student) => called[student.id] ?? null);
+  const rows = rollCallRows(marks, hours);
+  const calledCount = marks.filter(Boolean).length;
+  const current = students[step];
+  const currentMarks = marks[step] ?? null;
+  const campusTiming = defaultSessionTiming(schedules, date);
+
+  // After a choice or a jump the card's first action gets the focus; the list keeps the current student in view.
+  useEffect(() => {
+    if (focusCard) (yesRef.current ?? doneRef.current)?.focus();
+  }, [focusCard]);
+  useEffect(() => {
+    rosterRef.current?.querySelector('[aria-current="step"]')?.scrollIntoView({ block: "nearest" });
+  }, [step]);
 
   function changeDate(value: string) {
+    if (!value) return;
     setDate(value);
     if (timingEdited) return;
     const timing = defaultSessionTiming(schedules, value);
     setStartTime(timing.startTime ?? defaults.startTime);
     resize(timing.hours);
+  }
+
+  function changeStartTime(value: string) {
+    if (!value) return;
+    setTimingEdited(true);
+    setStartTime(value);
   }
 
   function changeHours(value: string | number) {
@@ -1792,14 +1828,54 @@ function RollCallForm({ courseId, schedules, students, onLockError, onCancel, on
 
   function resize(next: number) {
     setHours(next);
-    setStates((current) => Object.fromEntries(Object.entries(current).map(([studentId, studentStates]) => [studentId, resizeStates(studentStates, next)])));
+    setCalled((current) => Object.fromEntries(Object.entries(current).map(([studentId, studentStates]) => [studentId, resizeStates(studentStates, next)])));
+  }
+
+  // Marks the current student and moves on to the first student not called yet.
+  function record(states: AttendanceState[]) {
+    if (!current) return;
+    const next = { ...called, [current.id]: states };
+    setCalled(next);
+    setLast(step);
+    setStep(nextToCall(students.map((student) => next[student.id] ?? null)));
+    setOtherOpen(false);
+    setAnnouncement(`${current.fullName}: ${describeRollCallMark(states, startTime).text}.`);
+    setFocusCard((value) => value + 1);
+  }
+
+  function openStudent(index: number) {
+    setStep(index);
+    setOtherOpen(false);
+    setFocusCard((value) => value + 1);
+  }
+
+  function toggleCurrentHour(index: number) {
+    if (current) setCalled((all) => ({ ...all, [current.id]: toggleHour(rows[step], index) }));
+  }
+
+  function isCurrentChoice(choice: RollCallChoice) {
+    return !!currentMarks && currentMarks.join() === choiceStates(choice, hours).join();
+  }
+
+  function onKey(event: React.KeyboardEvent) {
+    if (!current) return;
+    const action = rollCallKeyAction({ key: event.key, targetTag: (event.target as HTMLElement).tagName, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey, repeat: event.repeat }, hours);
+    if (!action || (action.kind === "back" && step === 0)) return;
+    event.preventDefault();
+    if (action.kind === "back") openStudent(step - 1);
+    else record(choiceStates(action, hours));
+  }
+
+  function cancel() {
+    if (calledCount) setConfirmCancel(true);
+    else onCancel();
   }
 
   async function save() {
     setSaving(true);
     setSaveError("");
     const absences = Object.fromEntries(students.flatMap((student) => {
-      const absentHours = (states[student.id] ?? []).flatMap((state, index) => state === "absent" ? [index + 1] : []);
+      const absentHours = (called[student.id] ?? []).flatMap((state, index) => state === "absent" ? [index + 1] : []);
       return absentHours.length ? [[student.id, absentHours]] : [];
     }));
     try {
@@ -1810,99 +1886,117 @@ function RollCallForm({ courseId, schedules, students, onLockError, onCancel, on
     }
   }
 
-  // Like Calificar: one student at a time ("Estudiante N de M"), Asistió / No asistió move on; the last step is the review list.
-  const [step, setStep] = useState(0);
-  const reviewing = step >= students.length;
-  const current = students[step];
-
-  function mark(states: AttendanceState[]) {
-    if (!current) return;
-    setStates((all) => ({ ...all, [current.id]: states }));
-    setStep((value) => value + 1);
-  }
-
-  function onKey(event: React.KeyboardEvent) {
-    const tag = (event.target as HTMLElement).tagName;
-    if (reviewing || !current || tag === "INPUT" || tag === "TEXTAREA") return;
-    const key = event.key.toLowerCase();
-    // Enter on a focused button must run that button (No asistió, Llegó tarde, Cancelar…), never the shortcut.
-    if (key === "enter" && tag === "BUTTON") return;
-    if (key === "a" || (key === "enter" && !event.shiftKey)) { event.preventDefault(); mark(resizeStates([], hours).map(() => "present")); }
-    else if (key === "n") { event.preventDefault(); mark(resizeStates([], hours).map(() => "absent")); }
-    else if (key === "h" || (key === "enter" && event.shiftKey)) { event.preventDefault(); setStep((value) => Math.max(0, value - 1)); }
-  }
-
-  const currentStates = current ? rows[step] : [];
+  const withAbsences = rows.filter((states) => states.includes("absent")).length;
+  const previous = last !== null && last !== step ? marks[last] : null;
   return (
-    <Stack gap="sm" onKeyDown={onKey}>
-      <Group gap="sm" align="flex-end">
-        <TextInput label="Fecha" type="date" value={date} onChange={(event) => changeDate(event.currentTarget.value)} required />
-        <TextInput label="Hora inicio" type="time" value={startTime} onChange={(event) => { setTimingEdited(true); setStartTime(event.currentTarget.value); }} required />
-        <NumberInput label="Horas de clase" min={MIN_SESSION_HOURS} max={MAX_SESSION_HOURS} allowDecimal={false} clampBehavior="strict" value={hours} onChange={changeHours} w={110} />
-      </Group>
-      {!reviewing && current ? (
-        <div className="roll-walk" tabIndex={-1}>
-          <Text c="dimmed">Estudiante {step + 1} de {students.length}</Text>
-          <Title order={3}>{current.fullName}</Title>
-          <Text size="sm" c="dimmed">Código {current.code}</Text>
-          <Group grow gap="sm" mt="sm">
-            <Button size="lg" color="green" leftSection={<Icon name="check" />} onClick={() => mark(currentStates.map(() => "present"))} autoFocus>Asistió <span className="shortcut">Enter · A</span></Button>
-            <Button size="lg" color="red" variant="light" onClick={() => mark(currentStates.map(() => "absent"))}>No asistió <span className="shortcut">N</span></Button>
-          </Group>
-          {hours > 1 ? (
-            <Group gap={6} mt="xs" justify="center">
-              <Text size="sm" c="dimmed">Llegó tarde:</Text>
-              {currentStates.slice(1).map((_, index) => (
-                <Button key={index} size="compact-sm" variant="default" className="correction-shortcut" onClick={() => mark(lateArrivalStates(hours, index + 2))}>
-                  {hourRangeLabel(startTime, index + 1) ? `a las ${hourRangeLabel(startTime, index + 1).split("–")[0]}` : `en la ${index + 2}.ª hora`}
-                </Button>
-              ))}
-            </Group>
-          ) : null}
-          <Group justify="space-between" mt="sm">
-            <Button variant="default" disabled={step === 0} onClick={() => setStep((value) => Math.max(0, value - 1))}>Anterior <span className="shortcut">Shift+Enter · H</span></Button>
-            <Button variant="subtle" onClick={() => setStep(students.length)}>Ver lista completa</Button>
-          </Group>
-          <div className="roll-progress" aria-hidden="true">
-            {students.map((student, index) => {
-              const absent = stateCounts(rows[index]).absent;
-              return <span key={student.id} data-current={index === step || undefined} data-tone={index < step ? (absent ? "failing" : "passing") : undefined} />;
-            })}
-          </div>
+    <Stack gap="md" onKeyDown={onKey}>
+      <section className="roll-session" aria-label="Datos de la clase">
+        <div className="roll-session-line">
+          <Icon name="calendar" />
+          <Text size="sm" fw={700}>{rollCallTimingLabel(date, startTime, hours)}</Text>
+          <Text size="xs" c="dimmed">· {timingEdited ? "cambiado a mano" : campusTiming.startTime ? "según tu horario de Campus" : `sin horario de Campus ese día: ${DEFAULT_SESSION_HOURS} horas por defecto`}</Text>
+          <Button variant="subtle" size="compact-sm" ml="auto" aria-expanded={editingTiming} onClick={() => setEditingTiming((open) => !open)}>{editingTiming ? "Listo" : "Cambiar fecha u horas"}</Button>
         </div>
-      ) : (
-        <>
-          <Text c="dimmed" size="sm">Revisá la lista antes de guardar. Tocá un nombre para cambiar toda la clase o una hora para cambiar solo esa.</Text>
-          <div className="roll-list" role="list" aria-label="Estudiantes">
+        {editingTiming ? (
+          <Group gap="md" align="flex-end" mt="sm">
+            <TextInput label="Fecha" type="date" value={date} onChange={(event) => changeDate(event.currentTarget.value)} required autoFocus />
+            <TextInput label="Hora de inicio" type="time" value={startTime} onChange={(event) => changeStartTime(event.currentTarget.value)} required />
+            <NumberInput label={`Horas de clase (${MIN_SESSION_HOURS} a ${MAX_SESSION_HOURS})`} min={MIN_SESSION_HOURS} max={MAX_SESSION_HOURS} allowDecimal={false} clampBehavior="strict" value={hours} onChange={changeHours} w={150} />
+          </Group>
+        ) : null}
+      </section>
+      <div className="roll-work">
+        <nav className="roll-roster" aria-labelledby="roll-roster-title">
+          <div className="roll-roster-head"><b id="roll-roster-title">Lista</b><Text size="xs" c="dimmed">tocá un nombre para cambiarlo</Text></div>
+          <ol ref={rosterRef}>
             {students.map((student, index) => {
-              const studentStates = rows[index];
-              const absences = stateCounts(studentStates).absent;
+              const description = describeRollCallMark(marks[index], startTime);
               return (
-                <div key={student.id} role="listitem" className="roll-row" data-absent={absences ? true : undefined}>
-                  <button type="button" className="roll-name" aria-label={`${student.fullName}: ${absences ? "marcar presente" : "marcar falta en todas las horas"}`} onClick={() => setStates((all) => ({ ...all, [student.id]: toggleStudent(studentStates) }))}>
-                    <b>{student.fullName}</b><small>{student.code}</small>
+                <li key={student.id}>
+                  <button type="button" className="roll-roster-row" aria-current={index === step ? "step" : undefined} aria-label={`${index + 1}. ${student.fullName}: ${description.text}`} onClick={() => openStudent(index)}>
+                    <span className="roll-roster-number">{index + 1}</span>
+                    <span className="roll-roster-name">{student.fullName}</span>
+                    <span className="roll-roster-mark" data-tone={description.tone}>{description.mark}</span>
                   </button>
-                  <span className="attendance-hours">
-                    {studentStates.map((state, hourIndex) => (
-                      <button key={hourIndex} type="button" className="attendance-hour" data-state={state} aria-pressed={state === "absent"} aria-label={`${student.fullName}, hora ${hourIndex + 1}: ${hourStateLabels[state]}`} onClick={() => setStates((all) => ({ ...all, [student.id]: toggleHour(studentStates, hourIndex) }))}>{hourStateMarks[state]}</button>
-                    ))}
-                  </span>
-                  <span className="attendance-pill" data-tone={absences ? "failing" : "passing"}>{absenceLabel(absences)}</span>
-                </div>
+                </li>
               );
             })}
-          </div>
-          {students.length ? <Button variant="subtle" onClick={() => setStep(0)}>Volver a pasar lista desde el primero</Button> : null}
-        </>
-      )}
+          </ol>
+        </nav>
+        <section className="roll-stage" aria-label="Estudiante actual">
+          {current ? (
+            <div className="roll-card">
+              <div>
+                <Group justify="space-between">
+                  <Text size="xs" c="dimmed">Estudiante <b>{step + 1}</b> de {students.length}</Text>
+                  <Text size="xs" c="dimmed">{calledCount} pasados</Text>
+                </Group>
+                <Progress value={(calledCount / students.length) * 100} size="xs" mt={4} aria-label="Avance de la lista" />
+              </div>
+              <div>
+                <h2 className="roll-card-name">{current.fullName}</h2>
+                <Text c="dimmed">Código {current.code}</Text>
+                {currentMarks ? <Text size="xs" mt={4}>Marcado ahora: <b>{describeRollCallMark(currentMarks, startTime).text}</b></Text> : null}
+              </div>
+              <div className="roll-choices">
+                <button ref={yesRef} type="button" className="roll-choice" data-tone="present" data-autofocus aria-pressed={isCurrentChoice({ kind: "present" })} onClick={() => record(choiceStates({ kind: "present" }, hours))}><Icon name="check" size={20} />Vino <kbd className="roll-kbd">V</kbd></button>
+                <button type="button" className="roll-choice" data-tone="absent" aria-pressed={isCurrentChoice({ kind: "absent" })} onClick={() => record(choiceStates({ kind: "absent" }, hours))}><Icon name="close" size={20} />No vino <kbd className="roll-kbd">N</kbd></button>
+              </div>
+              {hours > 1 ? (
+                <div className="roll-late-group" role="group" aria-label="Llegó tarde">
+                  <Text size="sm" c="dimmed">Llegó tarde, a las</Text>
+                  {Array.from({ length: hours - 1 }, (_, index) => {
+                    const choice: RollCallChoice = { kind: "late", arrivalHour: index + 2 };
+                    return <button key={index} type="button" className="roll-late" aria-pressed={isCurrentChoice(choice)} onClick={() => record(choiceStates(choice, hours))}>{hourStartLabel(startTime, index + 1)} <kbd className="roll-kbd">{index + 2}</kbd></button>;
+                  })}
+                </div>
+              ) : null}
+              <div>
+                <Button variant="subtle" size="compact-sm" aria-expanded={otherOpen} onClick={() => setOtherOpen((open) => !open)}>Otra combinación (se fue antes, salió una hora…)</Button>
+                {otherOpen ? (
+                  <div className="roll-other" role="group" aria-label={`Horas de ${current.fullName}`}>
+                    {rows[step].map((state, index) => (
+                      <button key={index} type="button" className="roll-hour" data-state={state} aria-pressed={state === "absent"} aria-label={`${hourStartLabel(startTime, index)}: ${hourStateLabels[state]}`} onClick={() => toggleCurrentHour(index)}>{hourStartLabel(startTime, index)} <b>{hourStateMarks[state]}</b></button>
+                    ))}
+                    <Button size="compact-sm" onClick={() => record(rows[step])}>Listo, siguiente</Button>
+                  </div>
+                ) : null}
+              </div>
+              <div className="roll-card-nav">
+                <Button variant="default" size="compact-sm" leftSection={<Icon name="chevronLeft" />} disabled={step === 0} onClick={() => openStudent(step - 1)}>Anterior <kbd className="roll-kbd">←</kbd></Button>
+                <Text size="xs" c="dimmed">Teclas: <kbd className="roll-kbd">V</kbd> vino · <kbd className="roll-kbd">N</kbd> no vino{hours > 1 ? <> · <kbd className="roll-kbd">2</kbd>–<kbd className="roll-kbd">{hours}</kbd> llegó en esa hora</> : null}</Text>
+              </div>
+            </div>
+          ) : (
+            <div className="roll-card roll-done">
+              <h2 ref={doneRef} tabIndex={-1} className="roll-card-name">Pasaste lista a los {students.length}</h2>
+              <Text c="dimmed" size="sm">{withAbsences ? `${withAbsences} ${withAbsences === 1 ? "estudiante tiene" : "estudiantes tienen"} faltas.` : "Vinieron todos."} Si algo quedó mal, tocá el nombre en la lista. Si no, guardá.</Text>
+              <Button variant="default" leftSection={<Icon name="chevronLeft" />} onClick={() => openStudent(students.length - 1)}>Volver al último</Button>
+            </div>
+          )}
+          {last !== null && previous ? (
+            <Text size="xs" c="dimmed" ta="center" mt="sm">Anterior: <b>{students[last].fullName}</b> — {describeRollCallMark(previous, startTime).text} · <Button variant="subtle" size="compact-xs" onClick={() => openStudent(last)}>Cambiar</Button></Text>
+          ) : null}
+        </section>
+      </div>
       {saveError ? <Text c="red" size="sm" role="alert">{saveError}</Text> : null}
-      <Group justify="space-between" wrap="wrap">
-        <Text size="sm" role="status">{rollCallSummary(rows)}</Text>
-        <Group gap="xs">
-          <Button variant="default" onClick={onCancel}>Cancelar</Button>
-          <Button leftSection={<Icon name="check" />} loading={saving} disabled={!students.length || !date || !startTime || !reviewing} onClick={() => void save()}>Guardar asistencia</Button>
+      <div className="roll-savebar">
+        <div>
+          <Text size="md" role="status">{rollCallSummary(rows)}</Text>
+          <Text size="xs" c="dimmed">{rollCallPendingLabel(marks)}</Text>
+        </div>
+        <Group gap="xs" ml="auto">
+          {confirmCancel ? (
+            <>
+              <Text size="sm">¿Salir sin guardar? Se pierde lo marcado a {calledCount} {calledCount === 1 ? "estudiante" : "estudiantes"}.</Text>
+              <Button variant="default" autoFocus onClick={() => setConfirmCancel(false)}>Seguir tomando lista</Button>
+              <Button variant="default" onClick={onCancel}>Salir sin guardar</Button>
+            </>
+          ) : <Button variant="default" onClick={cancel}>Cancelar</Button>}
+          <Button size="md" leftSection={<Icon name="check" />} loading={saving} onClick={() => void save()}>Guardar asistencia</Button>
         </Group>
-      </Group>
+      </div>
+      <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
     </Stack>
   );
 }

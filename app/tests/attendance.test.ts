@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  absenceLabel,
   applyCorrection,
   courseTotalLabel,
   defaultSessionTiming,
@@ -14,7 +13,6 @@ import {
   sessionLabel,
   stateCounts,
   toggleHour,
-  toggleStudent,
 } from "../src/lib/attendance.ts";
 
 // 2026-11-05 is a jueves, 2026-11-06 a viernes, 2026-11-08 a domingo.
@@ -79,10 +77,7 @@ test("corrections (S7): an excuse needs a motive, unknown actions and no-op corr
   assert.throws(() => applyCorrection(["absent", "absent"], { action: "late", arrivalHour: 3 }), { message: "Arrival hour out of range: 3" });
 });
 
-test("roll call (S1): tapping a name toggles every hour, tapping an hour toggles only that hour", () => {
-  assert.deepEqual(toggleStudent(["present", "present", "present"]), ["absent", "absent", "absent"]);
-  assert.deepEqual(toggleStudent(["absent", "present", "present"]), ["absent", "absent", "absent"]);
-  assert.deepEqual(toggleStudent(["absent", "absent"]), ["present", "present"]);
+test("roll call (S1, S9): tapping an hour toggles only that hour", () => {
   assert.deepEqual(toggleHour(["present", "present", "present"], 1), ["present", "absent", "present"]);
   assert.deepEqual(toggleHour(["absent", "present"], 0), ["present", "present"]);
 });
@@ -108,9 +103,6 @@ test("labels (S6): session pill, absences of a class and course total", () => {
   assert.equal(sessionLabel(0), "Completo");
   assert.equal(sessionLabel(1), "1 ausente");
   assert.equal(sessionLabel(4), "4 ausentes");
-  assert.equal(absenceLabel(0), "Presente");
-  assert.equal(absenceLabel(1), "1 falta");
-  assert.equal(absenceLabel(3), "3 faltas");
   assert.equal(courseTotalLabel(5, 12), "5 / 12 h");
   assert.equal(formatSessionDate("2026-10-29"), "Jue 29 oct");
   assert.equal(formatSessionDate("2026-11-06"), "Vie 6 nov");
@@ -166,4 +158,109 @@ test("correction: each hour shows its real time range from the session start", (
   assert.equal(hourRangeLabel("15:00", 2), "17:00–18:00");
   assert.equal(hourRangeLabel("7:30", 1), "08:30–09:30");
   assert.equal(hourRangeLabel("bad", 0), "");
+});
+
+// Design tomar-asistencia/03 / S9: one student at a time, a live list instead of the review step, Guardar always enabled.
+import {
+  choiceStates,
+  describeRollCallMark,
+  hourStartLabel,
+  nextToCall,
+  rollCallKeyAction,
+  rollCallPendingLabel,
+  rollCallRows,
+  rollCallTimingLabel,
+} from "../src/lib/attendance.ts";
+
+test("roll call (S9): Vino, No vino and Llegó tarde at hour N give the per-hour states", () => {
+  assert.deepEqual(choiceStates({ kind: "present" }, 3), ["present", "present", "present"]);
+  assert.deepEqual(choiceStates({ kind: "absent" }, 3), ["absent", "absent", "absent"]);
+  assert.deepEqual(choiceStates({ kind: "late", arrivalHour: 2 }, 3), ["absent", "present", "present"]);
+  assert.deepEqual(choiceStates({ kind: "late", arrivalHour: 3 }, 3), ["absent", "absent", "present"]);
+  assert.deepEqual(choiceStates({ kind: "absent" }, 1), ["absent"]);
+});
+
+test("roll call (S7): a late arrival outside the session's hours is rejected", () => {
+  assert.throws(() => choiceStates({ kind: "late", arrivalHour: 4 }, 3), { message: "Arrival hour out of range: 4" });
+});
+
+test("roll call (S9): the next student is the first one not yet called, or the end when everyone was called", () => {
+  assert.equal(nextToCall([null, null, null]), 0);
+  assert.equal(nextToCall([["present"], null, null]), 1);
+  // Changing a student further up the list returns to the first one not yet called.
+  assert.equal(nextToCall([["present"], ["absent"], null, ["present"], null]), 2);
+  assert.equal(nextToCall([["present"], ["absent"]]), 2);
+  assert.equal(nextToCall([]), 0);
+});
+
+test("roll call (S1, S9): anyone not yet called counts and is saved as present", () => {
+  assert.deepEqual(rollCallRows([null, ["absent", "present"]], 2), [["present", "present"], ["absent", "present"]]);
+  assert.equal(rollCallSummary(rollCallRows([null, ["absent", "absent"], ["absent", "present"], null], 2)), "2 presentes · 2 con faltas · 3 faltas en total");
+});
+
+test("roll call (S9): the save bar says how many are not called yet and that they stay present", () => {
+  assert.equal(rollCallPendingLabel([null, ["present"], null]), "2 estudiantes sin pasar: si guardás ahora quedan presentes. Se guarda en este equipo, sin internet.");
+  assert.equal(rollCallPendingLabel([null, ["absent"]]), "1 estudiante sin pasar: si guardás ahora queda presente. Se guarda en este equipo, sin internet.");
+  assert.equal(rollCallPendingLabel([["present"], ["absent"]]), "Todos pasados. Se guarda en este equipo, sin internet.");
+});
+
+test("roll call (S9): the live list shows not called, present, absent, late and left early with real times", () => {
+  assert.deepEqual(describeRollCallMark(null, "15:00"), { tone: "pending", mark: "—", text: "sin pasar" });
+  assert.deepEqual(describeRollCallMark(["present", "present", "present"], "15:00"), { tone: "present", mark: "✓", text: "vino" });
+  assert.deepEqual(describeRollCallMark(["absent", "absent", "absent"], "15:00"), { tone: "absent", mark: "3F", text: "no vino (3 faltas)" });
+  assert.deepEqual(describeRollCallMark(["absent"], "15:00"), { tone: "absent", mark: "1F", text: "no vino (1 falta)" });
+  assert.deepEqual(describeRollCallMark(["absent", "present", "present"], "15:00"), { tone: "partial", mark: "Llegó 16:00", text: "llegó a las 16:00 (1 falta)" });
+  assert.deepEqual(describeRollCallMark(["absent", "absent", "present"], "15:00"), { tone: "partial", mark: "Llegó 17:00", text: "llegó a las 17:00 (2 faltas)" });
+  assert.deepEqual(describeRollCallMark(["present", "present", "absent"], "15:00"), { tone: "partial", mark: "Se fue 17:00", text: "se fue a las 17:00 (1 falta)" });
+  assert.deepEqual(describeRollCallMark(["present", "absent", "present"], "15:00"), { tone: "absent", mark: "1F", text: "1 falta" });
+});
+
+test("roll call (S9): each hour starts at its real time from the session start", () => {
+  assert.equal(hourStartLabel("15:00", 0), "15:00");
+  assert.equal(hourStartLabel("15:00", 2), "17:00");
+  assert.equal(hourStartLabel("07:30", 1), "08:30");
+});
+
+test("roll call (S2, S9): the session line shows the date, the time range and the hours", () => {
+  assert.equal(rollCallTimingLabel("2026-11-26", "15:00", 3), "Jue 26 nov · 15:00–18:00 · 3 horas");
+  assert.equal(rollCallTimingLabel("2026-11-27", "07:00", 1), "Vie 27 nov · 07:00–08:00 · 1 hora");
+});
+
+const key = (value: string, extra: Partial<Parameters<typeof rollCallKeyAction>[0]> = {}) => rollCallKeyAction({ key: value, targetTag: "DIV", ...extra }, 3);
+
+test("roll call keys (S9): V is Vino, N is No vino, 2..hours is Llegó tarde at that hour, ← goes back", () => {
+  assert.deepEqual(key("v"), { kind: "present" });
+  assert.deepEqual(key("V"), { kind: "present" });
+  assert.deepEqual(key("n"), { kind: "absent" });
+  assert.deepEqual(key("2"), { kind: "late", arrivalHour: 2 });
+  assert.deepEqual(key("3"), { kind: "late", arrivalHour: 3 });
+  assert.deepEqual(key("ArrowLeft"), { kind: "back" });
+  assert.deepEqual(key("v", { targetTag: "BUTTON" }), { kind: "present" });
+});
+
+test("roll call keys (S9): hours outside the session, 1, other keys and modifiers do nothing", () => {
+  assert.equal(key("4"), null);
+  assert.equal(key("1"), null);
+  assert.equal(key("a"), null);
+  assert.equal(rollCallKeyAction({ key: "2", targetTag: "DIV" }, 1), null);
+  assert.equal(key("v", { ctrlKey: true }), null);
+  assert.equal(key("n", { metaKey: true }), null);
+  assert.equal(key("2", { altKey: true }), null);
+  // Holding a key down must not mark the following students too.
+  assert.equal(key("n", { repeat: true }), null);
+});
+
+test("roll call keys (S9): Enter and Space run the focused button, never a shortcut", () => {
+  assert.equal(key("Enter", { targetTag: "BUTTON" }), null);
+  assert.equal(key(" ", { targetTag: "BUTTON" }), null);
+  assert.equal(key("Enter"), null);
+  assert.equal(key("Enter", { shiftKey: true }), null);
+});
+
+test("roll call keys (S9): no shortcut while typing in an input", () => {
+  for (const targetTag of ["INPUT", "TEXTAREA", "SELECT"]) {
+    assert.equal(key("v", { targetTag }), null);
+    assert.equal(key("2", { targetTag }), null);
+    assert.equal(key("ArrowLeft", { targetTag }), null);
+  }
 });

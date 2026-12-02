@@ -111,12 +111,6 @@ export function hourRangeLabel(startTime: string, index: number): string {
   return `${formatTime(start)}–${formatTime(start + 60)}`;
 }
 
-// S1: tapping a name marks every hour absent, or all present again when the student was already fully absent.
-export function toggleStudent(states: AttendanceState[]): AttendanceState[] {
-  const next = states.includes("present") ? "absent" : "present";
-  return states.map(() => next);
-}
-
 export function toggleHour(states: AttendanceState[], index: number): AttendanceState[] {
   return states.map((state, position) => position === index ? (state === "absent" ? "present" : "absent") : state);
 }
@@ -143,10 +137,6 @@ export function sessionLabel(absentStudents: number): string {
   return absentStudents ? plural(absentStudents, "ausente", "ausentes") : "Completo";
 }
 
-export function absenceLabel(absences: number): string {
-  return absences ? plural(absences, "falta", "faltas") : "Presente";
-}
-
 export function courseTotalLabel(absentHours: number, recordedHours: number): string {
   return `${absentHours} / ${recordedHours} h`;
 }
@@ -154,6 +144,77 @@ export function courseTotalLabel(absentHours: number, recordedHours: number): st
 export function formatSessionDate(date: string): string {
   const parsed = parseSessionDate(date);
   return parsed ? `${dayLabel(parsed.getDay())} ${parsed.getDate()} ${MONTH_LABELS[parsed.getMonth()]}` : date;
+}
+
+// S9 (design/tomar-asistencia/03): one student at a time with a live list. A roll call keeps one entry per student,
+// null while the student has not been called yet; a student not called counts and is saved as present (S1).
+export type RollCallMarks = (AttendanceState[] | null)[];
+export type RollCallChoice = { kind: "present" } | { kind: "absent" } | { kind: "late"; arrivalHour: number };
+
+// Vino, No vino and Llegó tarde a la hora N.
+export function choiceStates(choice: RollCallChoice, hours: number): AttendanceState[] {
+  if (choice.kind === "late") return lateArrivalStates(hours, choice.arrivalHour);
+  return resizeStates([], hours).map(() => choice.kind);
+}
+
+// The first student not called yet; marks.length when everyone was called.
+export function nextToCall(marks: RollCallMarks): number {
+  const index = marks.findIndex((states) => !states);
+  return index < 0 ? marks.length : index;
+}
+
+export function rollCallRows(marks: RollCallMarks, hours: number): AttendanceState[][] {
+  return marks.map((states) => states ?? resizeStates([], hours));
+}
+
+export function rollCallPendingLabel(marks: RollCallMarks): string {
+  const left = marks.filter((states) => !states).length;
+  const offline = "Se guarda en este equipo, sin internet.";
+  if (!left) return `Todos pasados. ${offline}`;
+  return `${plural(left, "estudiante sin pasar", "estudiantes sin pasar")}: si guardás ahora ${left === 1 ? "queda presente" : "quedan presentes"}. ${offline}`;
+}
+
+// "15:00" and hour index 2 -> "17:00".
+export function hourStartLabel(startTime: string, index: number): string {
+  return hourRangeLabel(startTime, index).split("–")[0];
+}
+
+// "Jue 26 nov · 15:00–18:00 · 3 horas"
+export function rollCallTimingLabel(date: string, startTime: string, hours: number): string {
+  return `${formatSessionDate(date)} · ${hourStartLabel(startTime, 0)}–${hourStartLabel(startTime, hours)} · ${plural(hours, "hora", "horas")}`;
+}
+
+// A student's row in the live list: not called, came, did not come, arrived late, left early or another mix.
+export function describeRollCallMark(states: AttendanceState[] | null, startTime: string): { tone: "pending" | "present" | "absent" | "partial"; mark: string; text: string } {
+  if (!states) return { tone: "pending", mark: "—", text: "sin pasar" };
+  const absences = stateCounts(states).absent;
+  const faltas = plural(absences, "falta", "faltas");
+  if (!absences) return { tone: "present", mark: "✓", text: "vino" };
+  if (absences === states.length) return { tone: "absent", mark: `${absences}F`, text: `no vino (${faltas})` };
+  const firstPresent = states.indexOf("present");
+  if (states.every((state, index) => (index < firstPresent) === (state === "absent"))) {
+    const time = hourStartLabel(startTime, firstPresent);
+    return { tone: "partial", mark: `Llegó ${time}`, text: `llegó a las ${time} (${faltas})` };
+  }
+  const firstAbsent = states.indexOf("absent");
+  if (states.every((state, index) => (index < firstAbsent) === (state === "present"))) {
+    const time = hourStartLabel(startTime, firstAbsent);
+    return { tone: "partial", mark: `Se fue ${time}`, text: `se fue a las ${time} (${faltas})` };
+  }
+  return { tone: "absent", mark: `${absences}F`, text: faltas };
+}
+
+// Letter and number shortcuts only: Enter and Space keep running the focused button, nothing fires while typing,
+// with a modifier, or from a held-down key (it would mark the following students too).
+export function rollCallKeyAction(event: { key: string; targetTag: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean; repeat?: boolean }, hours: number): RollCallChoice | { kind: "back" } | null {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(event.targetTag)) return null;
+  const key = event.key.toLowerCase();
+  if (key === "v") return { kind: "present" };
+  if (key === "n") return { kind: "absent" };
+  if (key === "arrowleft") return { kind: "back" };
+  const hour = /^[2-6]$/.test(key) ? Number(key) : 0;
+  return hour && hour <= hours ? { kind: "late", arrivalHour: hour } : null;
 }
 
 const STATE_MARKS: Record<AttendanceState, string> = { present: "✓", absent: "F", justified: "J" };
