@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "03-uno-por-uno-sin-revision.html",
+  "handoffs": {
+    "03-uno-por-uno-sin-revision.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-02T03:57:01.377Z",
+      "startedAt": "2026-12-02T03:57:16.240Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/attendance.md",
+      "note": "T10 in odd/tasks/attendance.md (S9); branch feat/roll-call-one-by-one; writer replacing RollCallForm."
+    }
+  }
+}

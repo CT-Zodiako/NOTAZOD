@@ -1,0 +1,28 @@
+{
+  "title": "Tomar asistencia más simple",
+  "brief": "Simpler roll call for the course view (the current one-student-at-a-time walkthrough with A/N/H shortcuts and a review step feels too complex). Same rules: everyone starts present; absences count per class hour; date, start time and hours (1-6) default from the course's Campus schedule (JUE 15:00-18:00 = 3 h at 15:00; no schedule = 2 h) and stay visible but out of the way; late arrival / leaving early stays expressible per hour (✓/F); live summary 'N presentes · N con faltas · N faltas en total'; one dated session per save; works offline. Content: Laboratorio de programación · Grupo B · 25 students.",
+  "feature": "odd/tasks/attendance.md",
+  "artboards": [
+    {
+      "file": "01-lista-un-toque.html",
+      "title": "Lista de un toque",
+      "tradeoff": "Whole class on one screen in two columns, everyone present; one tap on a name = absent all hours, and only absent rows grow ✓/F hour chips (with real times) for late arrivals. Fewest concepts and clicks (absentees + Guardar) and you see everyone (~24 of 25 rows fit at 1280×800; each expanded row adds a little scroll); you scan the list visually instead of being guided, and compact 36 px rows are mouse-friendly rather than touch-sized.",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "file": "02-solo-los-que-faltaron.html",
+      "title": "Solo los que faltaron",
+      "tradeoff": "Only the absentees are entered: type a name or code (Enter adds) or tap them in the compact 'Toda la clase' grid; everyone else stays present, and hour chips appear only on the added ones. Fastest when you know who is missing by looking at the room and fully keyboard-driven; no explicit confirmation of who came, and two ways to add (search + grid) take a moment to read.",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "file": "03-uno-por-uno-sin-revision.html",
+      "title": "Uno por uno, sin revisión",
+      "tradeoff": "Keeps calling names out loud like now, but lighter: one big card with 'Vino' (V) / 'No vino' (N) and 'Llegó tarde a las 16:00 / 17:00' (2-3), a live list on the left that replaces the review step (tap any name to change it), and Guardar always enabled (anyone not yet called stays present). Familiar and guided; the common case still costs one decision per student.",
+      "width": 1280,
+      "height": 800
+    }
+  ]
+}
