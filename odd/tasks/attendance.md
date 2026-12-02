@@ -23,7 +23,7 @@ Branch `feature/attendance` (on top of `feature/home-agenda`). Built and tried i
 
 - T9 (S8) Simplify correction: generic per-hour 'edit' correction in db.ts (migrating existing attendance_history CHECK without data loss) + simplified dialog, with tests. Route: worker. Risk: item 1. Commit: 93926b0
 
-- T10 (S9) Replace the roll-call walkthrough (`RollCallForm` in app/src/App.tsx) with the 'Uno por uno, sin revisión' design: big card Vino/No vino/Llegó tarde + Otra combinación, live list on the left (tap to change, jumps back to first not called), Guardar always enabled, V/N/2-6 keys; pure flow logic in app/src/lib/attendance.ts with tests. Route: worker. Commit: —
+- T10 (S9) Replace the roll-call walkthrough (`RollCallForm` in app/src/App.tsx) with the 'Uno por uno, sin revisión' design: big card Vino/No vino/Llegó tarde + Otra combinación, live list on the left (tap to change, jumps back to first not called), Guardar always enabled, V/N/2-6 keys; pure flow logic in app/src/lib/attendance.ts with tests. Route: worker. Commit: d227629. Done: 316 tests pass, build ok; native review not due (assess medium, under budget). Pending: manual check in NOTAZOD Test.
 
 ## Log
 - L1: "vamos ahcer etonces lago en notazo que sea facil de utlizar la idea es poder llamra lsita facil sencillo , hay que tenrreglas por ejemplo ls flatas secuentn por horases decir 1 hora es una flaa si son 3 hroas y falta l a clase tiene 3 faltas yo debo poder corregirlas por si llega a la 2 hora  o la ahora uqe llego , y deberi poder borrar falta tambien tener encuenta de que si la borro por excusa o porque relamente si vino se debe guardar las fechas que se llama asitencia que se vea como una integracion"
