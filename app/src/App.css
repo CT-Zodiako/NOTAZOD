@@ -233,6 +233,7 @@ button.attendance-hour:focus-visible, .attendance-sessions button:focus-visible,
 .roll-choice[data-tone="absent"] { --choice-color: var(--color-feedback-error); }
 .roll-choice:hover { background: color-mix(in srgb, var(--choice-color) 22%, var(--color-surface-raised)); }
 .roll-choice[aria-pressed="true"] { box-shadow: inset 0 0 0 var(--borderWidth-focus) currentColor; }
+.roll-partial { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: var(--space-2) var(--space-3); }
 .roll-late-group, .roll-other { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .roll-other { margin-top: var(--space-2); }
 .roll-late, .roll-hour { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--component-button-height); padding: 0 var(--space-3); border: var(--borderWidth-thin) solid color-mix(in srgb, var(--color-feedback-warning) 50%, var(--color-border-subtle)); border-radius: var(--component-button-radius); background: var(--color-surface-raised); color: var(--color-text-default); font-size: var(--font-size-sm); font-weight: var(--font-weight-bold); font-variant-numeric: tabular-nums; cursor: pointer; }
@@ -245,6 +246,7 @@ button.attendance-hour:focus-visible, .attendance-sessions button:focus-visible,
 .roll-roster-row:focus-visible, .roll-choice:focus-visible, .roll-late:focus-visible, .roll-hour:focus-visible { outline: var(--borderWidth-focus) solid var(--color-border-focus); outline-offset: 2px; }
 .roll-savebar { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; padding-top: var(--space-3); border-top: var(--borderWidth-thin) solid var(--color-border-subtle); }
 @media (max-width: 760px) { .roll-work { grid-template-columns: minmax(0, 1fr); } .roll-roster { order: 2; max-height: 320px; } }
+@media (max-width: 480px) { .roll-partial { grid-template-columns: minmax(0, 1fr); } }
 
 /* Export confirmation: fixed above any open modal, readable in light and dark. */
 .export-notice { position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: var(--mantine-z-index-max); width: min(420px, calc(100vw - 2 * var(--space-4))); }

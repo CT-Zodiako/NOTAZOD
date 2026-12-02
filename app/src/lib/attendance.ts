@@ -65,6 +65,12 @@ export function lateArrivalStates(hours: number, arrivalHour: number): Attendanc
   return Array.from({ length: hours }, (_, index) => index + 1 < arrivalHour ? "absent" : "present");
 }
 
+// S9a: leaving at hour N (2..hours) leaves the hours before N present and N onwards absent; leaving at hour 1 is "No vino".
+export function leftEarlyStates(hours: number, leftHour: number): AttendanceState[] {
+  if (!Number.isInteger(leftHour) || leftHour < 2 || leftHour > hours) throw new Error(`Leaving hour out of range: ${leftHour}`);
+  return Array.from({ length: hours }, (_, index) => index + 1 < leftHour ? "present" : "absent");
+}
+
 // S8: an edit sets every hour present or absent; an already justified hour may stay justified.
 function editedStates(states: AttendanceState[], edited: unknown): AttendanceState[] {
   if (!Array.isArray(edited) || edited.length !== states.length) throw new Error("An edit needs one state per hour");
@@ -149,11 +155,12 @@ export function formatSessionDate(date: string): string {
 // S9 (design/tomar-asistencia/03): one student at a time with a live list. A roll call keeps one entry per student,
 // null while the student has not been called yet; a student not called counts and is saved as present (S1).
 export type RollCallMarks = (AttendanceState[] | null)[];
-export type RollCallChoice = { kind: "present" } | { kind: "absent" } | { kind: "late"; arrivalHour: number };
+export type RollCallChoice = { kind: "present" } | { kind: "absent" } | { kind: "late"; arrivalHour: number } | { kind: "left"; leftHour: number };
 
-// Vino, No vino and Llegó tarde a la hora N.
+// Vino, No vino, Llegó tarde a la hora N and Se fue a la hora N.
 export function choiceStates(choice: RollCallChoice, hours: number): AttendanceState[] {
   if (choice.kind === "late") return lateArrivalStates(hours, choice.arrivalHour);
+  if (choice.kind === "left") return leftEarlyStates(hours, choice.leftHour);
   return resizeStates([], hours).map(() => choice.kind);
 }
 

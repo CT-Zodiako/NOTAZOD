@@ -1943,12 +1943,22 @@ function RollCallForm({ courseId, schedules, students, onLockError, onCancel, on
                 <button type="button" className="roll-choice" data-tone="absent" aria-pressed={isCurrentChoice({ kind: "absent" })} onClick={() => record(choiceStates({ kind: "absent" }, hours))}><Icon name="close" size={20} />No vino <kbd className="roll-kbd">N</kbd></button>
               </div>
               {hours > 1 ? (
-                <div className="roll-late-group" role="group" aria-label="Llegó tarde">
-                  <Text size="sm" c="dimmed">Llegó tarde, a las</Text>
-                  {Array.from({ length: hours - 1 }, (_, index) => {
-                    const choice: RollCallChoice = { kind: "late", arrivalHour: index + 2 };
-                    return <button key={index} type="button" className="roll-late" aria-pressed={isCurrentChoice(choice)} onClick={() => record(choiceStates(choice, hours))}>{hourStartLabel(startTime, index + 1)} <kbd className="roll-kbd">{index + 2}</kbd></button>;
-                  })}
+                <div className="roll-partial">
+                  <Text size="sm" c="dimmed" id="roll-late-label">Llegó tarde, a las</Text>
+                  <div className="roll-late-group" role="group" aria-labelledby="roll-late-label">
+                    {Array.from({ length: hours - 1 }, (_, index) => {
+                      const choice: RollCallChoice = { kind: "late", arrivalHour: index + 2 };
+                      return <button key={index} type="button" className="roll-late" aria-pressed={isCurrentChoice(choice)} onClick={() => record(choiceStates(choice, hours))}>{hourStartLabel(startTime, index + 1)} <kbd className="roll-kbd">{index + 2}</kbd></button>;
+                    })}
+                  </div>
+                  {/* S9a: left at that hour — the hours before it present, from it onwards absent; no shortcut (digits are Llegó tarde). */}
+                  <Text size="sm" c="dimmed" id="roll-left-label">Se fue a las</Text>
+                  <div className="roll-late-group" role="group" aria-labelledby="roll-left-label">
+                    {Array.from({ length: hours - 1 }, (_, index) => {
+                      const choice: RollCallChoice = { kind: "left", leftHour: index + 2 };
+                      return <button key={index} type="button" className="roll-late" aria-pressed={isCurrentChoice(choice)} onClick={() => record(choiceStates(choice, hours))}>{hourStartLabel(startTime, index + 1)}</button>;
+                    })}
+                  </div>
                 </div>
               ) : null}
               <div>

@@ -264,3 +264,31 @@ test("roll call keys (S9): no shortcut while typing in an input", () => {
     assert.equal(key("ArrowLeft", { targetTag }), null);
   }
 });
+
+// S9a: "Se fue a las HH:MM" — present before that hour, absent from it onwards, in one click.
+import { leftEarlyStates } from "../src/lib/attendance.ts";
+
+test("roll call (S9a): Se fue a la hora N leaves the hours before N present and N onwards absent", () => {
+  assert.deepEqual(leftEarlyStates(3, 2), ["present", "absent", "absent"]);
+  assert.deepEqual(leftEarlyStates(3, 3), ["present", "present", "absent"]);
+  assert.deepEqual(leftEarlyStates(2, 2), ["present", "absent"]);
+  assert.deepEqual(choiceStates({ kind: "left", leftHour: 2 }, 3), ["present", "absent", "absent"]);
+  assert.deepEqual(choiceStates({ kind: "left", leftHour: 6 }, 6), ["present", "present", "present", "present", "present", "absent"]);
+});
+
+for (const [hours, leftHour] of [[3, 1], [3, 0], [3, 4], [1, 1], [3, 2.5], [3, Number.NaN]] as const) {
+  test(`roll call (S7, S9a): leaving at hour ${leftHour} of ${hours} is rejected`, () => {
+    assert.throws(() => leftEarlyStates(hours, leftHour), { message: `Leaving hour out of range: ${leftHour}` });
+    assert.throws(() => choiceStates({ kind: "left", leftHour }, hours), { message: `Leaving hour out of range: ${leftHour}` });
+  });
+}
+
+test("roll call (S9a): the live list shows Se fue HH:MM with the faltas for these marks", () => {
+  assert.deepEqual(describeRollCallMark(choiceStates({ kind: "left", leftHour: 2 }, 3), "15:00"), { tone: "partial", mark: "Se fue 16:00", text: "se fue a las 16:00 (2 faltas)" });
+  assert.deepEqual(describeRollCallMark(choiceStates({ kind: "left", leftHour: 3 }, 3), "15:00"), { tone: "partial", mark: "Se fue 17:00", text: "se fue a las 17:00 (1 falta)" });
+});
+
+test("roll call keys (S9a): digits stay Llegó tarde; Se fue has no shortcut", () => {
+  assert.deepEqual(rollCallKeyAction({ key: "2", targetTag: "DIV" }, 3), { kind: "late", arrivalHour: 2 });
+  assert.equal(rollCallKeyAction({ key: "s", targetTag: "DIV" }, 3), null);
+});
