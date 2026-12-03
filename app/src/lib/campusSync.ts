@@ -13,12 +13,53 @@ export type CampusCourseGroup = {
   room?: string;
   students: StudentDraft[];
   expectedCount: number | null;
-  // Campus grading form: the open period column, and the values of the periods before it.
+  // Campus grading form: the open period column, and the values of the periods before it
+  // (all three periods when the form is closed).
   openColumn?: number | null;
+  // Absent when the group is not in the grading list; then openColumn null means ambiguous.
+  formState?: GradingFormState;
   pastGrades?: { period: number; values: Record<string, string> }[];
   // Campus grading form: corte dates and module components; absent when the form could not be read.
   moduleInfo?: CampusModuleInfo;
 };
+// How the Campus grading form (Calificar) looked:
+// - open: exactly one period column is editable for every student (the open corte);
+// - closed: the table is there but nothing is editable and there is no save button (all cortes ended);
+// - ambiguous: anything else with the table (several or partly editable columns, or a save button
+//   with nothing editable);
+// - missing: the page did not show the student table at all.
+export type GradingFormState = "open" | "closed" | "ambiguous" | "missing";
+type FormInput = { editable: boolean } | null;
+
+export function classifyGradingForm(form: { found: boolean; hasSave: boolean; rows: { inputs: FormInput[] }[] }): { state: GradingFormState; openColumn: number | null } {
+  if (!form.found) return { state: "missing", openColumn: null };
+  const editable = [0, 1, 2].filter((i) => form.rows.length && form.rows.every((row) => row.inputs[i]?.editable));
+  const anyEditable = [0, 1, 2].filter((i) => form.rows.some((row) => row.inputs[i]?.editable));
+  if (editable.length === 1 && anyEditable.length === 1) return { state: "open", openColumn: editable[0] + 1 };
+  if (!anyEditable.length && !form.hasSave) return { state: "closed", openColumn: null };
+  return { state: "ambiguous", openColumn: null };
+}
+
+export const MISSING_FORM_REASON = "the Campus did not show the grading table of this group (the platform may be closed)";
+export const NO_SAVE_REASON = "the Campus grading form of this group has no save button (the platform may be closed)";
+
+// Upload: a group can only be saved when its form has the student table and the save button; checked
+// while verifying, so a course is never saved partly.
+export function uploadFormFailure(form: { state: GradingFormState; hasSave: boolean }): string | null {
+  if (form.state === "missing") return MISSING_FORM_REASON;
+  return form.hasSave ? null : NO_SAVE_REASON;
+}
+
+// Values of the periods already closed in the Campus: the columns before the open one, or all
+// three when the whole form is closed. Students without an input in a column are left out.
+export function pastGradesOf(form: { state: GradingFormState; openColumn: number | null; rows: { code: string; inputs: ({ value: string } | null)[] }[] }) {
+  const count = form.state === "open" && form.openColumn ? form.openColumn - 1 : form.state === "closed" ? 3 : 0;
+  return Array.from({ length: count }, (_, i) => ({
+    period: i + 1,
+    values: Object.fromEntries(form.rows.filter((row) => row.inputs[i]).map((row) => [row.code, row.inputs[i]!.value])),
+  }));
+}
+
 // gradedPeriods: period numbers that already have at least one grade in NOTAZOD.
 export type ExistingCourse = { id: string; name: string; semester: string; students: Student[]; gradedPeriods?: number[] };
 export type PeriodImport = { period: number; grades: { code: string; value: number }[] };
@@ -66,12 +107,16 @@ function matchCourse(group: CampusCourseGroup, courses: ExistingCourse[]) {
   return { kind: "match" as const, course: best.course };
 }
 
-// S4: past Campus periods (columns before the open one) are imported only into NOTAZOD periods
-// that have no grades yet, and only for students that end up in the course.
+// S4: past Campus periods (columns before the open one, or all three on a closed form) are imported
+// only into NOTAZOD periods that have no grades yet, and only for students that end up in the course.
 function planPeriodImports(groups: CampusCourseGroup[], courseCodes: Set<string>, gradedPeriods: number[]) {
   const periodImports: PeriodImport[] = [];
   const periodSkips: PeriodSkip[] = [];
-  if (groups.some((g) => g.openColumn === null)) {
+  if (groups.some((g) => g.formState === "missing")) {
+    periodSkips.push({ period: 0, reason: "el Campus no mostró las notas de este grupo; no se importan notas" });
+    return { periodImports, periodSkips };
+  }
+  if (groups.some((g) => g.openColumn === null && g.formState !== "closed")) {
     periodSkips.push({ period: 0, reason: "no se pudo identificar el corte abierto en el Campus; no se importan notas" });
     return { periodImports, periodSkips };
   }

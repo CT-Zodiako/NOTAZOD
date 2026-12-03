@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { buildCampusData, checkUploaded, formatGrade, matchGroup, planUpload, scopeToCourse, verifyGroup, type UploadCheck, type Verification } from "./campusGrades";
-import type { CampusCourseGroup } from "./campusSync";
+import { classifyGradingForm, MISSING_FORM_REASON, pastGradesOf, uploadFormFailure, type CampusCourseGroup, type GradingFormState } from "./campusSync";
 import { moduleInfoFromPage, type CampusFormInfoRaw, type CampusModuleInfo } from "./campusModuleInfo";
 import { loadCampusRows } from "./db";
 import type { StudentDraft } from "./validation";
@@ -31,7 +31,7 @@ export type CampusReport = { mode: "dry-run" | "save"; canSave: boolean; groups:
 type CampusDialog = { type: string; message: string; answer: boolean };
 type ListedGroup = { index: number; program: string; group: string; module: string; total: number };
 type FormRow = { code: string; name: string; inputs: ({ name: string; value: string; editable: boolean } | null)[] };
-type Form = { rows: FormRow[]; openColumn: number | null };
+type Form = { rows: FormRow[]; openColumn: number | null; state: GradingFormState; hasSave: boolean };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -93,8 +93,11 @@ const LIST_GROUPS = `
     return { index, program: cells[2], group: cells[3], module: cells[4], total: Number(cells[5]) };
   });`;
 
+// Raw grading form; classifyGradingForm (campusSync.ts) decides open, closed, ambiguous or missing.
 const READ_FORM = `
+  const hasSave = !!document.getElementById("ContentPlaceHolder1_btnGuardarNotas");
   const table = document.getElementById("ContentPlaceHolder1_gvEstudiantes");
+  if (!table) return { found: false, hasSave, rows: [] };
   const header = [...table.rows[0].cells].map((cell) => cell.textContent.trim());
   const codeIndex = header.indexOf("Código");
   const nameIndex = header.indexOf("Alumno");
@@ -103,9 +106,12 @@ const READ_FORM = `
     name: row.cells[nameIndex].textContent.trim().replace(/\\s+/g, " "),
     inputs: [1, 2, 3].map((n) => { const input = row.querySelector("input[name$='nota_examen_" + n + "']"); return input && { name: input.name, value: input.value, editable: !input.readOnly && !input.disabled }; }),
   }));
-  const editable = [0, 1, 2].filter((i) => rows.length && rows.every((row) => row.inputs[i] && row.inputs[i].editable));
-  const anyEditable = [0, 1, 2].filter((i) => rows.some((row) => row.inputs[i] && row.inputs[i].editable));
-  return { rows, openColumn: editable.length === 1 && anyEditable.length === 1 ? editable[0] + 1 : null };`;
+  return { found: true, hasSave, rows };`;
+
+async function readForm(): Promise<Form> {
+  const raw = await evalInCampus<{ found: boolean; hasSave: boolean; rows: FormRow[] }>(READ_FORM);
+  return { rows: raw.rows, hasSave: raw.hasSave, ...classifyGradingForm(raw) };
+}
 
 const groupKey = (group: ListedGroup) => `${group.program} | ${group.group} | ${group.module}`;
 
@@ -113,7 +119,10 @@ async function openList() {
   await navigate(`location.href = ${JSON.stringify(LIST_URL)}`, `return location.href.startsWith(${JSON.stringify(LIST_URL)});`, "the Campus group list");
 }
 
-async function openGroup(key: string) {
+// forSave waits for the student table and the save button, as an upload needs. Otherwise it only
+// waits for the grading page to finish loading (navigate checks the new document is complete); the
+// form is rendered by the server, so a closed platform without the table or button does not time out.
+async function openGroup(key: string, forSave: boolean) {
   await openList();
   const groups = await evalInCampus<ListedGroup[]>(LIST_GROUPS);
   const target = groups.find((group) => groupKey(group) === key);
@@ -121,7 +130,9 @@ async function openGroup(key: string) {
   await navigate(
     `const table = [...document.querySelectorAll("table")].find((t) => t.querySelector("a[href*='__doPostBack']"));
      [...table.querySelectorAll("a")].filter((a) => a.textContent.trim() === "Calificar")[${target.index}].click()`,
-    `return !!document.getElementById("ContentPlaceHolder1_gvEstudiantes") && !!document.getElementById("ContentPlaceHolder1_btnGuardarNotas");`,
+    forSave
+      ? `return !!document.getElementById("ContentPlaceHolder1_gvEstudiantes") && !!document.getElementById("ContentPlaceHolder1_btnGuardarNotas");`
+      : `return !!document.body;`,
     `the grading form of ${key}`,
   );
 }
@@ -139,10 +150,16 @@ export async function runCampusUpload(courseId: string, save: boolean, onStatus:
   for (const [position, group] of listed.entries()) {
     onStatus(`Revisando grupo ${position + 1} de ${listed.length} en el Campus...`);
     const key = groupKey(group);
-    await openGroup(key);
-    const form = await evalInCampus<Form>(READ_FORM);
+    await openGroup(key, false);
+    const form = await readForm();
     const verification = verifyGroup({ name: key, codes: form.rows.map((row) => row.code), openColumn: form.openColumn }, data.courses);
     const entry: CampusGroup = { key, index: group.index, inScope: false, openColumn: form.openColumn, ...verification, rows: [] };
+    // A form without the table or the save button cannot be saved, so it fails here, before any group
+    // of the course is saved. Without the table the group cannot be matched; it may belong to any
+    // course, so it blocks saving for all of them.
+    const formFailure = uploadFormFailure(form);
+    if (formFailure && (form.state === "missing" || entry.status === "verified")) { entry.status = "failed"; entry.reason = formFailure; }
+    if (form.state === "missing") entry.candidateIds = data.courses.map((course) => course.id);
     if (verification.status !== "unmatched" && form.rows.length !== group.total) {
       entry.status = "failed";
       entry.reason = `read ${form.rows.length} students but the Campus list says ${group.total}`;
@@ -170,8 +187,8 @@ export async function runCampusUpload(courseId: string, save: boolean, onStatus:
   try {
     for (const group of inScope.filter((entry) => entry.status === "verified")) {
       onStatus(`Guardando ${group.key}...`);
-      await openGroup(group.key);
-      const form = await evalInCampus<Form>(READ_FORM);
+      await openGroup(group.key, true);
+      const form = await readForm();
       const column = group.openColumn! - 1;
       const sameStudents = form.openColumn === group.openColumn && form.rows.length === group.rows.length && form.rows.every((row, i) => row.code === group.rows[i].code && row.inputs[column]?.name === group.rows[i].inputName);
       if (!sameStudents) throw new Error(`Campus form changed since verification for ${group.key}; stopped before saving it.`);
@@ -186,7 +203,7 @@ export async function runCampusUpload(courseId: string, save: boolean, onStatus:
           input.dispatchEvent(new Event("change", { bubbles: true }));
         }
         return true;`);
-      const typed = await evalInCampus<Form>(READ_FORM);
+      const typed = await readForm();
       if (!group.rows.every((row, i) => typed.rows[i].inputs[column]?.value === row.notazod)) throw new Error(`Typed values did not stick for ${group.key}; stopped before saving it.`);
 
       // The Campus confirms with "¿Esta seguro?"; the injected script accepts only that and logs it.
@@ -201,8 +218,8 @@ export async function runCampusUpload(courseId: string, save: boolean, onStatus:
       await waitFor(`return document.readyState === "complete" && !window.__notazodOldPage;`, PAGE_TIMEOUT, `the Campus to save ${group.key}`);
       group.dialogs = [...dialogs, ...await evalInCampus<CampusDialog[]>(`return JSON.parse(sessionStorage.getItem(${JSON.stringify(LOG_KEY)}) || "[]");`)];
 
-      await openGroup(group.key);
-      const stored = await evalInCampus<Form>(READ_FORM);
+      await openGroup(group.key, true);
+      const stored = await readForm();
       for (const [i, row] of group.rows.entries()) row.confirmed = stored.rows[i]?.code === row.code && stored.rows[i].inputs[column]?.value === row.notazod;
       group.saved = group.rows.every((row) => row.confirmed);
       if (!group.saved) throw new Error(`The Campus did not keep the grades of ${group.key}; stopped before the next group.`);
@@ -232,9 +249,10 @@ export async function runCampusCheck(onStatus: (message: string) => void): Promi
   for (const [position, group] of listed.entries()) {
     onStatus(`Revisando grupo ${position + 1} de ${listed.length} en el Campus...`);
     const key = groupKey(group);
-    await openGroup(key);
-    const form = await evalInCampus<Form>(READ_FORM);
+    await openGroup(key, false);
+    const form = await readForm();
     const entry: CheckGroup = { key, ...matchGroup({ name: key, codes: form.rows.map((row) => row.code) }, data.courses), periods: [], rows: [] };
+    if (form.state === "missing") { entry.status = "failed"; entry.reason = MISSING_FORM_REASON; }
     if (entry.status !== "unmatched" && form.rows.length !== group.total) {
       entry.status = "failed";
       entry.reason = `read ${form.rows.length} students but the Campus list says ${group.total}`;
@@ -305,21 +323,19 @@ export async function readCampusCourses(onStatus: (message: string) => void): Pr
   const graded = await evalInCampus<ListedGroup[]>(LIST_GROUPS);
   const totals = new Map(graded.map((g) => [`${g.group} | ${g.module}`, g.total]));
 
-  // S4: the grading form tells which period is open and holds the values of the periods before it.
-  const periodsByGroup = new Map<string, { openColumn: number | null; pastGrades: { period: number; values: Record<string, string> }[]; moduleInfo?: CampusModuleInfo }>();
+  // S4: the grading form tells which period is open and holds the values of the periods before it
+  // (all three once the platform is closed). A form without the table imports nothing; the sync goes on.
+  const periodsByGroup = new Map<string, { openColumn: number | null; formState: GradingFormState; pastGrades: { period: number; values: Record<string, string> }[]; moduleInfo?: CampusModuleInfo }>();
   for (const [position, group] of graded.entries()) {
     onStatus(`Leyendo notas del grupo ${position + 1} de ${graded.length}...`);
-    await openGroup(groupKey(group));
-    const form = await evalInCampus<Form>(READ_FORM);
-    const pastGrades = form.openColumn ? Array.from({ length: form.openColumn - 1 }, (_, i) => ({
-      period: i + 1,
-      values: Object.fromEntries(form.rows.filter((row) => row.inputs[i]).map((row) => [row.code, row.inputs[i]!.value])),
-    })) : [];
+    await openGroup(groupKey(group), false);
+    const form = await readForm();
+    const pastGrades = pastGradesOf(form);
     // S2: corte dates and module components; a page that cannot be read (error or null) leaves them out,
     // so the stored values are kept, and the sync goes on.
     let moduleInfo: CampusModuleInfo | undefined;
     try { moduleInfo = moduleInfoFromPage(await evalInCampus<CampusFormInfoRaw | null>(READ_MODULE_INFO)); } catch { moduleInfo = undefined; }
-    periodsByGroup.set(`${group.group} | ${group.module}`, { openColumn: form.openColumn, pastGrades, moduleInfo });
+    periodsByGroup.set(`${group.group} | ${group.module}`, { openColumn: form.openColumn, formState: form.state, pastGrades, moduleInfo });
   }
 
   const openInfo = () => navigate(`location.href = ${JSON.stringify(INFO_URL)}`, `return location.href.startsWith(${JSON.stringify(INFO_URL)});`, "the Información estudiantes list");
@@ -352,6 +368,7 @@ export async function readCampusCourses(onStatus: (message: string) => void): Pr
       students,
       expectedCount: totals.get(`${group.group} | ${group.module}`) ?? null,
       openColumn: periodsByGroup.get(`${group.group} | ${group.module}`)?.openColumn ?? null,
+      formState: periodsByGroup.get(`${group.group} | ${group.module}`)?.formState,
       pastGrades: periodsByGroup.get(`${group.group} | ${group.module}`)?.pastGrades ?? [],
       moduleInfo: periodsByGroup.get(`${group.group} | ${group.module}`)?.moduleInfo,
     });
